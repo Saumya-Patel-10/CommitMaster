@@ -109,7 +109,7 @@ class SettingsWindow:
 
         nb.add(self.tab_general,  text="  General  ")
         nb.add(self.tab_folders,  text="  Apps & Folders  ")
-        nb.add(self.tab_ai,       text="  AI Provider & Keys  ")
+        nb.add(self.tab_ai,       text="  Commit Messages & Keys  ")
         nb.add(self.tab_advanced, text="  Advanced  ")
 
         self._build_general()
@@ -254,7 +254,7 @@ class SettingsWindow:
         }
         self._reverse_provider_map = {v: k for k, v in self._provider_map.items()}
 
-        sec_prov = self._section(f, "Active AI Provider")
+        sec_prov = self._section(f, "Commit Message Provider")
         row_p = ttk.Frame(sec_prov); row_p.pack(fill="x", pady=4)
         ttk.Label(row_p, text="Provider:", width=14).pack(side="left")
         self.cmb_provider = ttk.Combobox(row_p, state="readonly", width=30)
@@ -264,7 +264,7 @@ class SettingsWindow:
         self.cmb_provider.pack(side="left", padx=6)
         self.cmb_provider.bind("<<ComboboxSelected>>", self._on_provider_change)
 
-        sec_keys = self._section(f, "Cloud AI API Keys (Stored locally on your device)")
+        sec_keys = self._section(f, "Cloud API Keys (Stored locally on your device)")
 
         # OpenAI
         row_oa = ttk.Frame(sec_keys); row_oa.pack(fill="x", pady=3)
@@ -364,7 +364,7 @@ class SettingsWindow:
             self.cmb_model.set(current_m)
             self.btn_refresh.pack_forget()
             self.lbl_server_url.config(text="API Base (opt):")
-            self._lbl_hint.config(text="  Using Google Gemini. Requires Google AI Studio API key (AIza...).")
+            self._lbl_hint.config(text="  Using Google Gemini. Requires a Gemini API key (AIza...).")
         elif prov == "ollama":
             presets = ["llama3.2", "codellama", "mistral", "deepseek-coder"]
             self.cmb_model["values"] = presets
