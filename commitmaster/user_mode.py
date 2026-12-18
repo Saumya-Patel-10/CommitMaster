@@ -77,6 +77,13 @@ def consume_handoff(argv: Optional[list] = None) -> Optional[Dict[str, Any]]:
     if index + 1 >= len(args):
         raise HandoffError("missing handoff path")
     path = args[index + 1]
+    name = os.path.basename(path)
+    # Only files that write_handoff made are read and deleted. A command line must not
+    # be able to make the app read or delete an arbitrary file.
+    if not (name.startswith("handoff-") and name.endswith(".json")) or not os.path.isfile(path):
+        raise HandoffError("handoff path is not a handoff file")
+    if os.path.getsize(path) > 64 * 1024:
+        raise HandoffError("handoff file is too large")
     try:
         with open(path, "r", encoding="utf-8") as handle:
             payload = json.load(handle)
