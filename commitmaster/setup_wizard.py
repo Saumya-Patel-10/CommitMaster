@@ -38,7 +38,7 @@ class SetupWizard:
         self._on_done = on_done
         self._parent = parent
         self.root = tk.Toplevel(parent) if parent is not None else tk.Tk()
-        self.root.title("CommitMaster — AI Setup")
+        self.root.title("CommitMaster — Commit Message Setup")
         self.root.configure(bg=COLORS["bg_darkest"])
         self.root.resizable(True, True)
         self.root.minsize(620, 580)
@@ -56,7 +56,7 @@ class SetupWizard:
             self.root.grab_set()
 
         from commitmaster import windows_integration
-        windows_integration.apply_windows_theme(self.root, "CommitMaster — AI Setup", app_type="user")
+        windows_integration.apply_windows_theme(self.root, "CommitMaster — Commit Message Setup", app_type="user")
 
         # Wizard state
         self.mode = tk.StringVar(value="local")
@@ -222,21 +222,21 @@ class SetupWizard:
     # ── Pages ─────────────────────────────────────────────────────────────────
 
     def _page_mode(self):
-        self._header("How will you use AI?",
-                     "CommitMaster writes your commit messages with AI. Choose where that AI runs — "
-                     "you can change this later in Settings.", "STEP 1 — AI SOURCE")
-        self._option_card(self._container, self.mode, "local", "Local AI",
+        self._header("How should commit messages be written?",
+                     "CommitMaster writes your commit messages for you. Choose where the generator runs — "
+                     "you can change this later in Settings.", "STEP 1 — MESSAGE SOURCE")
+        self._option_card(self._container, self.mode, "local", "Local model",
                           "Runs on your PC with Ollama or LM Studio. Private, free, works offline.")
         self._option_card(self._container, self.mode, "api", "API Key",
                           "Use OpenAI, Claude or Gemini with your own key. Nothing to install.")
         self._option_card(self._container, self.mode, "both", "Both",
-                          "Local AI first, automatically falls back to your API key if it's unavailable.",
+                          "Local model first, automatically falls back to your API key if it's unavailable.",
                           badge="BEST RELIABILITY")
         self._footer(back=False, skip=True)
 
     def _page_runtime(self):
-        self._header("Choose your local AI app",
-                     "We checked this PC for Ollama and LM Studio.", "STEP 2 — LOCAL AI APP")
+        self._header("Choose your local model app",
+                     "We checked this PC for Ollama and LM Studio.", "STEP 2 — LOCAL MODEL APP")
         inst = self.installed
         found = [rt for rt in (ai_setup.OLLAMA, ai_setup.LMSTUDIO) if inst.get(rt)]
         if found:
@@ -364,7 +364,7 @@ class SetupWizard:
         local = self.mode.get() in ("local", "both")
         self._header("Setting things up" if local else "Saving your settings",
                      "Please keep this window open. Large model downloads can take several minutes."
-                     if local else "Applying your AI settings…", "FINAL STEP")
+                     if local else "Applying your commit message settings…", "FINAL STEP")
         self._status = tk.Label(self._container, text="Starting…", font=FONTS["body_md"],
                                 fg=COLORS["text_primary"], bg=COLORS["bg_darkest"], wraplength=540, justify="left")
         self._status.pack(anchor="w", pady=(10, 6))
@@ -389,9 +389,9 @@ class SetupWizard:
 
     def _page_done(self):
         mode = self.mode.get()
-        summary = {"local": "Local AI", "api": "API key", "both": "Local AI + API key fallback"}[mode]
-        self._header("You're all set 🎉", f"AI source: {summary}. Next, sign in or create your account — "
-                     "all AI settings (server address, port and model) are already configured for you.",
+        summary = {"local": "Local model", "api": "API key", "both": "Local model + API key fallback"}[mode]
+        self._header("You're all set 🎉", f"Message source: {summary}. Next, sign in or create your account — "
+                     "all commit message settings (server address, port and model) are already configured for you.",
                      "DONE")
         lines = []
         if mode in ("local", "both"):
@@ -412,7 +412,7 @@ class SetupWizard:
     def _validate(self) -> bool:
         if self._page == "api":
             if not self.api_key.get().strip():
-                self._err.config(text="Please enter your API key (or go back and choose Local AI).")
+                self._err.config(text="Please enter your API key (or go back and choose Local model).")
                 return False
         return True
 
@@ -522,7 +522,7 @@ class SetupWizard:
         def anyway():
             from commitmaster import ai_setup as s
             res = self._choices()
-            res["warning"] = "Setup did not fully finish. You can re-run AI Setup from the sign-in screen."
+            res["warning"] = "Setup did not fully finish. You can re-run Commit Message Setup from the sign-in screen."
             s.apply_setup({**res, "model": res.get("existing_model", "")})
             self._result = res
             self._show("done")
