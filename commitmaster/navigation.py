@@ -52,7 +52,7 @@ def set_active_nav(buttons: Dict[str, tk.Button], active_key: str, accent: Optio
             is_active = key == active_key
             btn._active = is_active     # type: ignore[attr-defined]
             if is_active:
-                btn.config(bg=COLORS["bg_medium"], fg=accent)
+                btn.config(bg=COLORS["bg_medium"], fg=COLORS["text_primary"])
                 btn._indicator.config(bg=accent)    # type: ignore[attr-defined]
             else:
                 btn.config(bg=COLORS["bg_sidebar"], fg=COLORS["text_secondary"])
