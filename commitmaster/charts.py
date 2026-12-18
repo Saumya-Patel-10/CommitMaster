@@ -321,7 +321,7 @@ def _chart_grid(parent, ts, days: int, height: int = 230) -> None:
         chart_card(grid, "Usage", sub, d, [
             {"name": "Sessions", "color": C_BLUE, "values": s["sessions"], "fill": True},
             {"name": "Active users", "color": C_PURPLE, "values": s["active_users"]},
-            {"name": "AI generations", "color": C_TEAL, "values": s["ai_generations"]},
+            {"name": "Generated messages", "color": C_TEAL, "values": s["ai_generations"]},
         ], height),
         chart_card(grid, "Commit activity", sub, d, [
             {"name": "Commits", "color": C_GREEN, "values": s["commits"], "fill": True},
@@ -1063,7 +1063,7 @@ def render_capitalio_dashboard(parent, user_id: Optional[int] = None, days: int 
 
         insights_specs = [
             ("🛡️ Zero Secret Exposure", "Pre-commit security scanners actively verify all staged files against credential leakage and tokens.", CAPITALIO_EMERALD),
-            ("⚡ AI Quality Engine", "Conventional Commits semantic formatting (feat/fix/chore) enforced on AI and manual commit pipelines.", CAPITALIO_CYAN),
+            ("⚡ Commit Quality Engine", "Conventional Commits semantic formatting (feat/fix/chore) enforced on generated and manual commits.", CAPITALIO_CYAN),
             ("🔄 PID-Cached Background Sync", "Sub-process caching monitoring workspace changes with near-zero CPU and stutter-free polling.", CAPITALIO_PURPLE),
         ]
         for col_i, (ins_title, ins_desc, ins_col) in enumerate(insights_specs):
