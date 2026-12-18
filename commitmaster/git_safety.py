@@ -251,8 +251,8 @@ def in_progress_operation(repo_path: str) -> Optional[str]:
 
 
 def unmerged_files(repo_path: str) -> List[str]:
-    result = _run(["git", "-C", repo_path, "diff", "--name-only", "--diff-filter=U"], timeout=30)
-    return [ln.strip() for ln in result.stdout.splitlines() if ln.strip()]
+    result = _run(["git", "-C", repo_path, "-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=U"], timeout=30)
+    return [ln.strip().strip('"') for ln in result.stdout.splitlines() if ln.strip()]
 
 
 def head_branch(repo_path: str) -> Optional[str]:
@@ -326,10 +326,10 @@ def commit_authorized(
             add = _run(["git", "-C", repo_path, "add", "--"] + wanted, **kw)
             if add.returncode != 0:
                 raise GitError((add.stderr or add.stdout or "git add failed").strip())
-            listed = _run(["git", "-C", repo_path, "diff", "--cached", "--name-only"], **kw)
+            listed = _run(["git", "-C", repo_path, "-c", "core.quotepath=false", "diff", "--cached", "--name-only"], **kw)
             if listed.returncode != 0:
                 raise GitError(listed.stderr.strip() or "could not list staged files")
-            staged = [line.replace("\\", "/") for line in listed.stdout.splitlines() if line.strip()]
+            staged = [line.strip('"').replace("\\", "/") for line in listed.stdout.splitlines() if line.strip()]
             if sorted(staged) != sorted(wanted):
                 extra = sorted(set(staged) - set(wanted))
                 missing = sorted(set(wanted) - set(staged))
@@ -537,7 +537,7 @@ def push_authorized(
     token: str = "",
     remote_url: str = "",
     acknowledge_uncertain: bool = False,
-    timeout: int = 60,
+    timeout: int = 300,
     remote_name: str = "",
     cancel: Optional[threading.Event] = None,
     on_stage: Optional[Callable[[str, str], None]] = None,
