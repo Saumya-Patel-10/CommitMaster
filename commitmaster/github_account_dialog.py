@@ -384,7 +384,7 @@ class SelectGitHubReposDialog:
         # Auto-watch checkbox on bottom bar
         self._active_watch_var = tk.BooleanVar(value=True)
         cb_watch = tk.Checkbutton(
-            btn_bar, text="Actively watch selected (auto-commit & AI comments)",
+            btn_bar, text="Actively watch selected (auto-commit & commit messages)",
             variable=self._active_watch_var, font=FONTS["caption"],
             fg=COLORS["text_secondary"], bg=COLORS["bg_dark"],
             selectcolor=COLORS["bg_input"], activebackground=COLORS["bg_dark"],
