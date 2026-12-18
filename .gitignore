@@ -42,6 +42,7 @@ env/
 
 # Runtime Logs
 *.log
+*.log.[0-9]*
 commitmaster.log
 
 # Private Sessions & Secrets
@@ -52,3 +53,6 @@ commitmaster.log
 .commitmaster_accounts.json
 .env
 .env.*
+.admin_totp_secret
+.secret_key
+.server_secret_key
