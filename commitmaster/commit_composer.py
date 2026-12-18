@@ -214,7 +214,7 @@ class CommitComposer(tk.Frame):
                            activeforeground=COLORS["text_primary"], relief="flat", bd=0, padx=12, pady=5,
                            cursor="hand2", command=self.render_body).pack(side="left")
 
-        self.gen_btn = tk.Button(bar, text="✨ Generate with AI", font=FONTS["label_bold"], fg="white",
+        self.gen_btn = tk.Button(bar, text="✨ Generate message", font=FONTS["label_bold"], fg="white",
                                  bg=COLORS["accent"], activebackground=COLORS["accent_hover"],
                                  activeforeground="white", relief="flat", bd=0, cursor="hand2", padx=14, pady=5,
                                  command=self.generate)
@@ -513,8 +513,11 @@ class CommitComposer(tk.Frame):
         is_full_selection = set(files) == set(sel)
 
         def progress(i, n, f):
-            root.after(0, lambda: self.winfo_exists() and self.ai_status.config(
-                text=f"⏳ Analysing {os.path.basename(f)} ({i + 1}/{n})...", fg=COLORS["info"]))
+            try:
+                root.after(0, lambda: self.winfo_exists() and self.ai_status.config(
+                    text=f"⏳ Analysing {os.path.basename(f)} ({i + 1}/{n})...", fg=COLORS["info"]))
+            except (tk.TclError, RuntimeError):
+                pass
 
         def worker():
             try:
@@ -522,7 +525,10 @@ class CommitComposer(tk.Frame):
                 err = None
             except Exception as exc:                      # pragma: no cover - defensive
                 res, err = None, exc
-            root.after(0, lambda: self._apply_generated(res, err, files, is_full_selection))
+            try:
+                root.after(0, lambda: self._apply_generated(res, err, files, is_full_selection))
+            except (tk.TclError, RuntimeError):
+                pass
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -552,8 +558,11 @@ class CommitComposer(tk.Frame):
                 }
         if is_full_selection:
             self.host._gd_unified = {"summary": res.get("headline", ""), "description": res.get("description", "")}
-        db.log_event(self.host.user["id"], "ai_generate", repo_name=commit_engine.repo_name(self.repo),
-                     files=len(files))
+        try:
+            db.log_event(self.host.user["id"], "ai_generate", repo_name=commit_engine.repo_name(self.repo),
+                         files=len(files))
+        except Exception:
+            pass
         self.ai_status.config(text=f"✔ Written for {len(files)} file{'s' if len(files) != 1 else ''} - "
                                    "review and edit before committing", fg=COLORS["success"])
         self.render_body(harvest=False)
@@ -574,10 +583,13 @@ class CommitComposer(tk.Frame):
         """Account whose token is used for the push, or None for the system credential helper.
 
         The repo's assigned account wins. Without one, a token account is only chosen
-        automatically when the user has exactly one; otherwise the identity would be a guess.
+        automatically when the user has exactly one and the remote points to GitHub.
         """
         if acc and (acc.get("github_token") or "").strip():
             return acc
+        remote_url = commit_engine.get_remote_url(repo, commit_engine.default_remote(repo)) or ""
+        if remote_url and not commit_engine.parse_github_slug(remote_url):
+            return None
         candidates = [a for a in db.get_github_accounts(user_id) if (a.get("github_token") or "").strip()]
         return candidates[0] if len(candidates) == 1 else None
 
@@ -627,7 +639,7 @@ class CommitComposer(tk.Frame):
         if missing:
             names = "the commit" if missing == ["__all__"] else "\n  • " + "\n  • ".join(missing[:8])
             messagebox.showwarning("Summary required",
-                                   f"Please write a Summary for {names}\n\nTip: press “✨ Generate with AI”.",
+                                   f"Please write a Summary for {names}\n\nTip: press “✨ Generate message”.",
                                    parent=root)
             entry = self._fields.get(missing[0], (None, None))[0]
             if entry is not None:
@@ -696,7 +708,7 @@ class CommitComposer(tk.Frame):
         account = self._resolve_push_account(repo, acc, user_id) if push else None
         if push and host._gd_ask_push_var.get():
             unpushed = commit_engine.get_unpushed_commits(repo)
-            if not ui.ask_push_confirmation(repo_name, commit_engine.current_branch(repo), account or acc, unpushed,
+            if not ui.ask_push_confirmation(repo_name, commit_engine.display_branch(repo), account or acc, unpushed,
                                             parent=root):
                 self._busy = False
                 self._update_commit_button()
@@ -706,8 +718,11 @@ class CommitComposer(tk.Frame):
         secrets = [account["github_token"]] if account and account.get("github_token") else []
         push_fn = self._make_push_fn(repo, account, user_id) if push else None
         message_for = dict(pairs) if pairs is not None else {}
+        identity_account = account or acc
+        host_user = getattr(host, "user", None)
 
         def runner(op):
+            commit_engine.ensure_author_identity(repo, identity_account, host_user)
             git_ops.run_commit_and_push(op, repo, files=sel, message=single_msg, pairs=pairs, push=push,
                                         push_fn=push_fn)
 
@@ -752,7 +767,7 @@ class CommitComposer(tk.Frame):
         account = self._resolve_push_account(repo, acc, user_id)
         unpushed = commit_engine.get_unpushed_commits(repo)
         if host._gd_ask_push_var.get():
-            if not ui.ask_push_confirmation(repo_name, commit_engine.current_branch(repo), account or acc, unpushed,
+            if not ui.ask_push_confirmation(repo_name, commit_engine.display_branch(repo), account or acc, unpushed,
                                             parent=root):
                 self._say("ℹ Push cancelled. Commits remain saved locally.", COLORS["warning"])
                 return
