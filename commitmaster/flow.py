@@ -93,6 +93,23 @@ def _commit_one(cfg: dict, repo: str) -> None:
 def _auto_commit(cfg: dict, repo: str, name: str, branch: str, groups: dict) -> None:
     """Generate messages and commit silently, then open GitHub Desktop."""
     log.info("Auto-commit mode for %s.", name)
+    # No preview in this mode, so apply the unattended secret screen before committing.
+    changes = [("M", p) for files in groups.values() for p in files]
+    screen = commit_engine.screen_unattended_commit(repo, changes, cfg.get("sensitive_patterns", []))
+    if screen["blocking"]:
+        log.warning("Auto-commit blocked in %s: %d file(s) with security findings.", name, len(screen["blocking"]))
+        ui.show_error(
+            f"Auto-commit stopped in {name}: these files may contain secrets or unsafe code:\n"
+            + "\n".join(f"• {p}" for p in list(screen["blocking"])[:10])
+            + "\n\nNothing was committed. Review them in CommitMaster's Changes view."
+        )
+        return
+    excluded = set(screen["excluded"])
+    groups = {g: [p for p in files if p not in excluded] for g, files in groups.items() if g != "sensitive"}
+    groups = {g: files for g, files in groups.items() if files}
+    if not groups:
+        ui.show_info(f"{name}: nothing safe to auto-commit.")
+        return
     messages = ai_messages.generate_messages(cfg, repo, groups)
     _do_commits(repo, groups, messages)
     _after_commit(cfg, repo, name, auto=True)
@@ -138,9 +155,10 @@ def _after_commit(cfg: dict, repo: str, name: str, auto: bool) -> None:
         import json
         import os
         from commitmaster import database as db
-        token_file = os.path.join(db.APP_DIR, ".session_token")
-        if not os.path.exists(token_file):
-            token_file = os.path.join(db.APP_DIR, ".admin_session")
+        from commitmaster import paths, product
+        token_file = paths.get_token_path()
+        if not os.path.exists(token_file) and product.is_admin():
+            token_file = paths.get_admin_token_path()
 
         if os.path.exists(token_file):
             with open(token_file) as f:
@@ -155,7 +173,9 @@ def _after_commit(cfg: dict, repo: str, name: str, auto: bool) -> None:
                     unpushed = commit_engine.get_unpushed_commits(repo)
                     branch = commit_engine.current_branch(repo)
                     if ui.ask_push_confirmation(name, branch, account, unpushed):
-                        ok, push_msg = commit_engine.push_repo_with_account(repo, account, confirmed=True)
+                        push_res = commit_engine.push_repo_with_account(repo, account, confirmed=True)
+                        ok = getattr(push_res, "outcome", None) in ("success", "no_remote_update")
+                        push_msg = getattr(push_res, "message", str(push_res))
                         if ok:
                             ui.notify(f"Committed & Pushed: {name}",
                                       f"Pushed to GitHub via @{account['github_username']} ({account['account_name']})")
