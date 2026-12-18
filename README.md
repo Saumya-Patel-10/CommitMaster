@@ -96,7 +96,7 @@ Account administration is not part of the public user app. There is no Admin Por
 2. **Purge Git Secrets**: Account tokens and sessions excluded by default.
 3. **Database Security**: SQLite WAL mode with remote TLS REST sync.
 4. **Row-Level Security (RLS)**: Enforced `WHERE user_id = ?` query isolation across all data tables.
-5. **Authenticated Token Encryption**: AES-256-GCM authenticated encryption for stored credentials.
+5. **Authenticated Token Encryption**: GitHub tokens and AI API keys are stored with AES-256-GCM (`commitmaster/secret_box.py`, `cryptography` package). The key comes from `COMMITMASTER_ENCRYPTION_KEY` / `SERVER_ENCRYPTION_KEY`, or a random owner-only key file beside the database. Values written by older builds are re-encrypted on startup.
 6. **Server-Side Authentication**: Secure password verification at database layer.
 7. **Record Access Locks**: Repository actions bound strictly to authenticated owners.
 8. **Field Tampering Shield**: Parameter allowlisting on profile and settings updates.
