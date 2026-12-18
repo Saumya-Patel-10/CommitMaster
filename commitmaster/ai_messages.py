@@ -98,7 +98,7 @@ def get_provider_label(cfg: Any) -> str:
         p = get_active_provider(cfg)
     else:
         p = str(cfg or "bionic").lower().strip()
-    return names.get(p, "AI")
+    return names.get(p, "Message generator")
 
 
 def get_provider_key(cfg: dict, provider: Optional[str] = None) -> str:
@@ -166,7 +166,7 @@ def get_ai_status_display(cfg: Optional[dict] = None) -> Tuple[str, bool]:
         has_key = bool(get_provider_key(cfg, "claude"))
         return (f"⚡ Claude: {m}", has_key)
     else:  # local (bionic, lm studio, ollama)
-        local_name = "Ollama" if provider == "ollama" else "Local AI"
+        local_name = "Ollama" if provider == "ollama" else "Local model"
         cfg_model = (cfg.get("ai", {}).get("model") or "").strip()
         cached = cfg_model if (cfg_model and not cfg_model.startswith("(")) else (
             _MODEL_CACHE["models"][0] if _MODEL_CACHE["models"] else None
@@ -285,7 +285,7 @@ def test_connection(cfg: dict) -> tuple[bool, str]:
             return True, f"Connected ✔\nModel in use: {model}"
         base = cfg.get("ai", {}).get("base_url", "http://localhost:1234/v1")
         return False, (
-            f"Could not reach local AI server at {base}.\n\n"
+            f"Could not reach local model server at {base}.\n\n"
             "Make sure Bionic / LM Studio / Ollama is running and server is active."
         )
 
@@ -536,7 +536,7 @@ def generate_file_comments(
         if any(s in f.lower().replace("\\", "/") for s in sensitive):
             per_file[f] = {
                 "summary": "chore(config): update protected configuration",
-                "description": "- Sensitive file - content intentionally not analysed or shared with the AI",
+                "description": "- Sensitive file - content intentionally not analysed or shared",
             }
             continue
 
@@ -699,7 +699,7 @@ def _call_local(cfg: dict, model: str = "", system: str = "", user: str = "", ma
     except (requests.ConnectionError, requests.Timeout) as exc:
         raise _AIUnavailable(str(exc))
     except requests.RequestException as exc:
-        raise _AIUnavailable(f"AI error: {exc}")
+        raise _AIUnavailable(f"Message generator error: {exc}")
 
     msg_obj = resp.json()["choices"][0]["message"]
     raw = (msg_obj.get("content") or "").strip()
@@ -707,34 +707,6 @@ def _call_local(cfg: dict, model: str = "", system: str = "", user: str = "", ma
         raw = msg_obj["reasoning_content"].strip()
     log.debug("Raw AI response: %s", raw[:300])
     return _extract_json_object(raw)
-
-
-def _tailnet_ai_fallback_cfg(cfg: dict) -> Optional[dict]:
-    """
-    When local AI is unreachable or unavailable (e.g. on a low-spec laptop),
-    probe the developer's private Tailnet for active workstation GPU AI nodes
-    (Ollama on port 11434 or LM Studio on port 1234).
-    """
-    try:
-        from commitmaster import tailscale_service
-        if not tailscale_service or not tailscale_service.is_tailscale_installed():
-            return None
-        nodes = tailscale_service.discover_tailnet_ai_nodes()
-        # Find first remote node (not localhost)
-        remote_node = next((n for n in nodes if "localhost" not in n.get("host", "").lower()), None)
-        if remote_node and remote_node.get("base_url"):
-            new_ai = dict(cfg.get("ai", {}))
-            new_ai["base_url"] = remote_node["base_url"]
-            models = remote_node.get("models", [])
-            if models:
-                new_ai["model"] = models[0]
-            out = dict(cfg)
-            out["ai"] = new_ai
-            log.info("Rerouting AI request to Tailnet peer GPU node: %s", remote_node.get("host"))
-            return out
-    except Exception as exc:
-        log.debug("Tailnet AI fallback discovery failed: %s", exc)
-    return None
 
 
 def _fallback_cfg(cfg: dict) -> Optional[dict]:
@@ -763,13 +735,6 @@ def _chat_json(cfg: dict, model: str, system: str, user: str, max_tokens: int) -
     try:
         return _chat_json_primary(cfg, model, system, user, max_tokens)
     except Exception as exc:
-        ts_fb = _tailnet_ai_fallback_cfg(cfg)
-        if ts_fb is not None:
-            try:
-                log.info("Local AI unavailable — rerouting to Tailnet peer GPU node.")
-                return _chat_json_primary(ts_fb, "", system, user, max_tokens)
-            except Exception as ts_exc:
-                log.debug("Tailnet peer AI call failed: %s", ts_exc)
         fb = _fallback_cfg(cfg)
         if fb is None:
             raise
@@ -781,13 +746,6 @@ def _chat_json_array(cfg: dict, model: str, system: str, user: str, max_tokens: 
     try:
         return _chat_json_array_primary(cfg, model, system, user, max_tokens)
     except Exception as exc:
-        ts_fb = _tailnet_ai_fallback_cfg(cfg)
-        if ts_fb is not None:
-            try:
-                log.info("Local AI unavailable — rerouting to Tailnet peer GPU node.")
-                return _chat_json_array_primary(ts_fb, "", system, user, max_tokens)
-            except Exception as ts_exc:
-                log.debug("Tailnet peer AI call failed: %s", ts_exc)
         fb = _fallback_cfg(cfg)
         if fb is None:
             raise
