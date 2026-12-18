@@ -91,17 +91,9 @@ def get_active_session_token() -> str:
         except Exception:
             pass
 
-    # Check local sessions table
-    try:
-        conn = get_conn()
-        cur = conn.execute("SELECT token FROM sessions WHERE expires_at > datetime('now') ORDER BY rowid DESC LIMIT 1")
-        row = cur.fetchone()
-        if row and row[0]:
-            _active_token_cache = row[0]
-            return row[0]
-    except Exception:
-        pass
-
+    # Deliberately no fallback to "the newest row in the sessions table": that row can
+    # belong to any account on this PC (including an administrator), so guessing it
+    # would send another person's credentials with this person's requests.
     return ""
 
 
@@ -483,68 +475,12 @@ def init_db() -> None:
     """)
     cur.execute("CREATE INDEX IF NOT EXISTS idx_security_questions_user_id ON user_security_questions(user_id)")
 
-    # ── Tailnet Mesh Members Table ─────────────────────────────────────────────
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS network_members (
-            id                INTEGER PRIMARY KEY AUTOINCREMENT,
-            tailscale_login   TEXT NOT NULL,
-            display_name      TEXT DEFAULT '',
-            node_hostname     TEXT DEFAULT '',
-            node_ip           TEXT DEFAULT '',
-            status            TEXT NOT NULL DEFAULT 'pending',
-            access_type       TEXT NOT NULL DEFAULT 'temporary',
-            expires_at        TEXT DEFAULT NULL,
-            approved_by       TEXT DEFAULT '',
-            invite_code       TEXT DEFAULT '',
-            user_id           INTEGER REFERENCES users(id) ON DELETE SET NULL,
-            created_at        TEXT NOT NULL DEFAULT (datetime('now')),
-            last_seen         TEXT DEFAULT (datetime('now')),
-            notes             TEXT DEFAULT ''
-        )
-    """)
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_local_network_members_login ON network_members(tailscale_login)")
-
-    # ── Network Temporary Invite Passes ────────────────────────────────────────
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS network_invites (
-            id                INTEGER PRIMARY KEY AUTOINCREMENT,
-            invite_code       TEXT UNIQUE NOT NULL,
-            duration_hours    INTEGER NOT NULL DEFAULT 24,
-            expires_at        TEXT NOT NULL,
-            max_uses          INTEGER NOT NULL DEFAULT 1,
-            uses_count        INTEGER NOT NULL DEFAULT 0,
-            status            TEXT NOT NULL DEFAULT 'active',
-            created_by        TEXT DEFAULT '',
-            created_at        TEXT NOT NULL DEFAULT (datetime('now')),
-            notes             TEXT DEFAULT ''
-        )
-    """)
-
     # ── View alias for analytics_events pointing to app_events ─────────────────
     try:
         cur.execute("""
             CREATE VIEW IF NOT EXISTS analytics_events AS
             SELECT id, user_id, kind, repo_name, detail, created_at FROM app_events
         """)
-    except Exception:
-        pass
-
-    # Ensure new columns on network_members if upgrading existing local db
-    try:
-        cur.execute("PRAGMA table_info(network_members)")
-        nm_cols = [c[1] for c in cur.fetchall()]
-        member_column_ddls = {
-            "access_type": "ALTER TABLE network_members ADD COLUMN access_type TEXT DEFAULT 'permanent'",
-            "expires_at": "ALTER TABLE network_members ADD COLUMN expires_at TEXT DEFAULT NULL",
-            "approved_by": "ALTER TABLE network_members ADD COLUMN approved_by TEXT DEFAULT ''",
-            "invite_code": "ALTER TABLE network_members ADD COLUMN invite_code TEXT DEFAULT ''",
-        }
-        for col, alter_sql in member_column_ddls.items():
-            if col not in nm_cols:
-                try:
-                    cur.execute(alter_sql)
-                except Exception:
-                    pass
     except Exception:
         pass
 
@@ -570,7 +506,7 @@ def init_db() -> None:
             "reminder_interval_minutes": "ALTER TABLE user_preferences ADD COLUMN reminder_interval_minutes INTEGER DEFAULT 0",
             "reminder_app_monitor_enabled": "ALTER TABLE user_preferences ADD COLUMN reminder_app_monitor_enabled INTEGER DEFAULT 1",
             "reminder_only_if_dirty": "ALTER TABLE user_preferences ADD COLUMN reminder_only_if_dirty INTEGER DEFAULT 1",
-            "bg_pattern": "ALTER TABLE user_preferences ADD COLUMN bg_pattern TEXT DEFAULT 'dot_matrix'",
+            "bg_pattern": "ALTER TABLE user_preferences ADD COLUMN bg_pattern TEXT DEFAULT 'clean_solid'",
             "track_log_files": "ALTER TABLE user_preferences ADD COLUMN track_log_files INTEGER DEFAULT 0",
             "auto_startup": "ALTER TABLE user_preferences ADD COLUMN auto_startup INTEGER DEFAULT 0",
             "minimize_to_tray": "ALTER TABLE user_preferences ADD COLUMN minimize_to_tray INTEGER DEFAULT 1",
@@ -639,6 +575,28 @@ def init_db() -> None:
         clean_expired_deleted_accounts()
     except Exception:
         pass
+
+    # Upgrade any legacy XOR-obfuscated or plaintext secrets to AES-256-GCM
+    try:
+        migrate_encrypted_secrets(conn)
+    except Exception as exc:
+        log.warning("Secret re-encryption skipped: %s", type(exc).__name__)
+
+    # One-time visual refresh: the busy dot-matrix texture was the old default for
+    # everyone. Move saved defaults to the clean surface; people can pick it again
+    # under Customize.
+    try:
+        done = conn.execute(
+            "SELECT value FROM system_settings WHERE key = 'ui_refresh_2026_12'").fetchone()
+        if not done:
+            conn.execute("UPDATE user_preferences SET bg_pattern = 'clean_solid' "
+                         "WHERE bg_pattern IS NULL OR bg_pattern = 'dot_matrix'")
+            conn.execute("UPDATE system_settings SET value = 'clean_solid' "
+                         "WHERE key = 'default_pattern' AND value = 'dot_matrix'")
+            conn.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('ui_refresh_2026_12', '1')")
+            conn.commit()
+    except Exception as exc:
+        log.debug("UI refresh migration skipped: %s", type(exc).__name__)
 
     # Create default admin if no users exist
     _ensure_default_admin(conn)
@@ -1106,19 +1064,14 @@ def verify_user_security_answers(user_id: int, a1: str, a2: str) -> bool:
 
 
 def update_user_password(user_id: int, new_password: str) -> Tuple[bool, str]:
-    """Update a user's password hash in the local database and cloud server."""
+    """Update a user's password hash in the local database only.
+
+    Callers must already have verified the user (security answers, or a server-side
+    /api/auth/reset-password that succeeded). The server is never updated from here:
+    a server password change always requires re-authentication via change_password_ex.
+    """
     if not new_password or len(new_password) < 6:
         return False, "Password must be at least 6 characters long."
-
-    url = get_server_url()
-    if url:
-        try:
-            requests.post(f"{url}/api/auth/update-password", json={
-                "user_id": user_id,
-                "new_password": new_password,
-            }, headers=_get_api_headers(), timeout=6)
-        except Exception:
-            pass
 
     conn = get_conn()
     pw_hash = _hash_password(new_password)
@@ -2472,42 +2425,66 @@ def revoke_session_token(user_id: int) -> None:
 
 # ── Linked GitHub Accounts ───────────────────────────────────────────────────
 
-def _encrypt_token(token: str) -> str:
-    """Encrypt sensitive token at rest."""
-    if not token or token.startswith("enc:"):
-        return token
+def _legacy_key_material() -> str:
+    """Key material used by builds before AES-256-GCM, kept only to read old ``enc:`` values."""
     try:
-        import base64
-        try:
-            uname = os.getlogin()
-        except Exception:
-            uname = "default_user"
-        key_material = os.getenv("COMMITMASTER_ENCRYPTION_KEY") or f"{uname}:{os.path.expanduser('~')}:cm_sec_key"
-        key_hash = hashlib.sha256(key_material.encode("utf-8")).digest()
-        token_bytes = token.encode("utf-8")
-        cipher_bytes = bytes([b ^ key_hash[i % len(key_hash)] for i, b in enumerate(token_bytes)])
-        return "enc:" + base64.b64encode(cipher_bytes).decode("ascii")
+        uname = os.getlogin()
     except Exception:
+        uname = "default_user"
+    return os.getenv("COMMITMASTER_ENCRYPTION_KEY") or f"{uname}:{os.path.expanduser('~')}:cm_sec_key"
+
+
+_secret_boxes: Dict[str, Any] = {}
+
+
+def _secret_box():
+    """AES-256-GCM box whose key lives beside the active database (one key per product)."""
+    from commitmaster.secret_box import SecretBox
+    key_path = os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), ".secret_key")
+    box = _secret_boxes.get(key_path)
+    if box is None:
+        box = SecretBox.from_env_or_file("COMMITMASTER_ENCRYPTION_KEY", key_path, _legacy_key_material())
+        _secret_boxes[key_path] = box
+    return box
+
+
+def _encrypt_token(token: str) -> str:
+    """Encrypt a token at rest with AES-256-GCM (legacy ``enc:`` input is re-encrypted)."""
+    if not token:
         return token
+    return _secret_box().encrypt(token)
 
 
 def _decrypt_token(token: str) -> str:
-    """Decrypt sensitive token at rest."""
-    if not token or not token.startswith("enc:"):
+    """Decrypt a stored token. Reads AES-GCM, legacy ``enc:`` and legacy plaintext values."""
+    if not token:
         return token
-    try:
-        import base64
+    return _secret_box().decrypt(token)
+
+
+def migrate_encrypted_secrets(conn: Optional[sqlite3.Connection] = None) -> int:
+    """Re-encrypt legacy XOR (``enc:``) and plaintext secrets with AES-256-GCM. Idempotent."""
+    from commitmaster.secret_box import PREFIX, ENCRYPTED_SECRET_QUERIES
+    conn = conn or get_conn()
+    box = None                            # created only if something needs migrating
+    changed = 0
+    for select_sql, update_sql in ENCRYPTED_SECRET_QUERIES:
         try:
-            uname = os.getlogin()
-        except Exception:
-            uname = "default_user"
-        key_material = os.getenv("COMMITMASTER_ENCRYPTION_KEY") or f"{uname}:{os.path.expanduser('~')}:cm_sec_key"
-        key_hash = hashlib.sha256(key_material.encode("utf-8")).digest()
-        cipher_bytes = base64.b64decode(token[4:].encode("ascii"))
-        plain_bytes = bytes([b ^ key_hash[i % len(key_hash)] for i, b in enumerate(cipher_bytes)])
-        return plain_bytes.decode("utf-8")
-    except Exception:
-        return token
+            rows = conn.execute(select_sql).fetchall()
+        except sqlite3.Error:
+            continue                      # older schema without this column
+        for row in rows:
+            if str(row[1]).startswith(PREFIX):
+                continue
+            box = box or _secret_box()
+            new_value = box.migrate(row[1])
+            if new_value is not None and new_value != row[1]:
+                conn.execute(update_sql, (new_value, row[0]))
+                changed += 1
+    if changed:
+        conn.commit()
+        log.info("Re-encrypted %d stored secret(s) with AES-256-GCM.", changed)
+    return changed
 
 
 def add_github_account(user_id: int, account_name: str, github_username: str,
