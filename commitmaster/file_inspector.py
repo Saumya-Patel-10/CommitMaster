@@ -1017,3 +1017,90 @@ def format_issue_report(issues_by_file: Dict[str, List[Dict[str, Any]]], repo_na
     lines.append("End of CommitMaster Pre-Commit Vulnerability Log.")
     lines.append("=" * 80)
     return "\n".join(lines).strip()
+
+
+def _md_fence(text: str) -> str:
+    """A backtick fence longer than any backtick run inside ``text`` (so code can't break out)."""
+    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    return "`" * max(3, longest + 1)
+
+
+def _md_inline(text: Any) -> str:
+    """Make one line of report text safe to drop into Markdown prose."""
+    s = " ".join(str(text or "").split())
+    return re.sub(r"([\\`*_\[\]<>|#])", r"\\\1", s)
+
+
+def markdown_report_filename(repo_name: str = "") -> str:
+    """Suggested download name, e.g. ``CommitMaster-vulnerability-log-20261218-025144.md``."""
+    from datetime import datetime, timezone
+    base = re.sub(r"[^A-Za-z0-9._-]+", "-", repo_name or "repository").strip("-.") or "repository"
+    return f"{base}-vulnerability-log-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}.md"
+
+
+def format_issue_report_markdown(issues_by_file: Dict[str, List[Dict[str, Any]]], repo_name: str = "") -> str:
+    """The same vulnerability log as :func:`format_issue_report`, as a downloadable Markdown document."""
+    from datetime import datetime, timezone
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    s = summarize_issues(issues_by_file)
+    threats = []
+    if s["virus_threats"]:
+        threats.append(f"{s['virus_threats']} Virus/Malware")
+    if s["exploit_vectors"]:
+        threats.append(f"{s['exploit_vectors']} Exploit Vectors")
+    if s["security_breaches"]:
+        threats.append(f"{s['security_breaches']} Breaches/Leaks")
+
+    out = [
+        "# CommitMaster Pre-Commit Health & Vulnerability Audit Report",
+        "",
+        "| | |",
+        "|---|---|",
+        f"| **Generated** | {now_str} |",
+        f"| **Repository** | {_md_inline(repo_name or 'Local Working Tree')} |",
+        f"| **Flagged** | {s['total']} issue(s) across {len(issues_by_file)} file(s) |",
+        f"| **Security / Secret Leaks** | {s['security']} |",
+        f"| **Critical / Syntax Errors** | {s['errors']} |",
+        f"| **Warnings** | {s['warnings']} |",
+        f"| **Threats** | {' · '.join(threats) if threats else '0 active exploit / virus signatures'} |",
+        "",
+    ]
+    if not issues_by_file:
+        out += ["No issues were flagged in the scanned files.", ""]
+
+    for path, issues in issues_by_file.items():
+        out += [f"## `{path}`", "", f"{len(issues)} issue{'s' if len(issues) != 1 else ''}", ""]
+        for idx, i in enumerate(issues, start=1):
+            sev = str(i.get("severity", "warning")).upper()
+            title = _md_inline(i.get("title") or i.get("message", "Issue"))
+            ref = f" · {_md_inline(i['reference'])}" if i.get("reference") else ""
+            out += [f"### {idx}. [{sev}] {title}", "",
+                    f"**Line {i.get('line', 1)}**{ref}"
+                    + (f" · Threat category: {_md_inline(i['category'])}" if i.get("category") else ""), ""]
+
+            ctx = i.get("context") or []
+            if ctx:
+                body = "\n".join(f"{'>' if c.get('hit') else ' '} {c.get('line', ''):>4} | {c.get('text', '')}" for c in ctx)
+            else:
+                body = str(i.get("snippet") or "")
+            if body:
+                fence = _md_fence(body)
+                out += ["**Code context**", "", fence + "text", body, fence, ""]
+
+            if i.get("explanation"):
+                out += [f"**Why it matters:** {_md_inline(i['explanation'])}", ""]
+            if i.get("fix"):
+                fix = str(i["fix"])
+                fence = _md_fence(fix)
+                out += ["**Recommended fix**", "", fence + "text", fix, fence, ""]
+            if i.get("hardening"):
+                out.append("**Project hardening**")
+                out.append("")
+                for h in str(i["hardening"]).splitlines():
+                    h = h.strip().lstrip("•").strip()
+                    if h:
+                        out.append(f"- {_md_inline(h)}")
+                out.append("")
+
+    out += ["---", "", "_End of CommitMaster Pre-Commit Vulnerability Log._"]
+    return "\n".join(out).rstrip() + "\n"
