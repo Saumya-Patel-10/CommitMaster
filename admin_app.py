@@ -28,7 +28,8 @@ from commitmaster import database as db
 from commitmaster import avatar_utils
 from commitmaster import pattern_utils
 from commitmaster import commit_engine, ai_messages, ui, github_service, file_inspector, repo_analyzer
-from commitmaster import commit_composer, charts, navigation, issue_view, git_ops, view_3d_pages
+from commitmaster import commit_composer, charts, navigation, issue_view, git_ops
+from commitmaster.operation_panel import OperationPanel
 from commitmaster.config import load_config, save_config
 from commitmaster.app_styles import (
     COLORS, FONTS, SIZES, AVATAR_COLORS, THEMES, ACCENTS, FONT_FAMILIES, FONT_SCALES,
@@ -104,16 +105,10 @@ def launch_admin_app():
         _open_admin_window(session.get("user") or {}, admin_token=session.get("token") or "")
         return
 
-    # Local admin mode (standalone or when no remote server is configured)
-    token = _load_token()
-    if token:
-        try:
-            user = db.validate_session_token(token)
-            if user and user.get("role") == "admin":
-                _open_admin_window(dict(user))
-                return
-        except Exception:
-            pass
+    # Local admin mode (standalone or when no remote server is configured).
+    # The administrator signs in with a password on every launch. A saved token is
+    # never enough to reopen the admin console on its own.
+    _clear_token()
     _open_admin_login()
 
 
@@ -443,7 +438,7 @@ class AdminApp:
         logo_f.pack(side="top", fill="x")
         logo_f.pack_propagate(False)
 
-        pat = get_active_customization().get("pattern", "dot_matrix")
+        pat = get_active_customization().get("pattern", "clean_solid")
         try:
             sb_banner = pattern_utils.generate_sidebar_header_banner(
                 260, 72, COLORS["bg_sidebar"], COLORS["accent"], pat
@@ -470,7 +465,7 @@ class AdminApp:
                  fg=COLORS["bg_darkest"], bg=COLORS["admin"]).pack(
             side="right", padx=10, pady=20)
 
-        tk.Frame(sb, height=2, bg=COLORS["accent"]).pack(side="top", fill="x")
+        tk.Frame(sb, height=1, bg=COLORS["border"]).pack(side="top", fill="x")
 
         # 2. Pinned Bottom Footer (Switch Account & Sign Out)
         footer_f = tk.Frame(sb, bg=COLORS["bg_sidebar"])
@@ -554,18 +549,12 @@ class AdminApp:
         self._section_label(target, "MY WORKSPACE")
         workspace_nav = [
             ("📊", "Overview",            "overview"),
-            ("✨", "3D Specialist Hub",   "3d_hub"),
             ("💻", "Git Desktop",         "git_desktop"),
-            ("🌌", "3D Git Galaxy",       "3d_galaxy"),
-            ("🏛️", "3D Architecture",     "3d_architecture"),
-            ("🛡️", "3D Security Map",     "3d_security"),
-            ("🤖", "3D AI Agents",        "3d_agents"),
-            ("🔀", "3D Merge Sim",        "3d_merge"),
             ("📁", "Watched Repos",       "watched_repos"),
             ("📝", "My Commits",          "commits"),
             ("🐙", "GitHub Accounts",     "github_accounts"),
             ("🎨", "Customize Interface", "customize"),
-            ("⚙️",  "Settings",           "settings"),
+            ("🔧", "Settings",           "settings"),
             ("👤", "My Profile",          "profile"),
         ]
 
@@ -573,10 +562,6 @@ class AdminApp:
         admin_nav = [
             ("🛡", "Admin Dashboard",    "admin_dashboard"),
             ("👥", "Users",              "users"),
-            ("📡", "Tailnet Fleet",      "fleet"),
-            ("🌐", "3D Device Topology", "3d_topology"),
-            ("🌍", "3D Health Globe",    "3d_health"),
-            ("🚀", "3D Pipeline",        "3d_pipeline"),
             ("📋", "Activity Log",       "activity"),
             ("📈", "Usage Charts",       "charts"),
             ("🌐", "Global Settings",    "global_settings"),
@@ -643,7 +628,7 @@ class AdminApp:
         def _update_hdr_bg(e=None):
             w = self._header_bar.winfo_width()
             if w > 10:
-                pat = get_active_customization().get("pattern", "dot_matrix")
+                pat = get_active_customization().get("pattern", "clean_solid")
                 banner = pattern_utils.generate_header_banner(
                     w, 58, COLORS["bg_dark"], COLORS["accent"], pat
                 )
@@ -655,7 +640,7 @@ class AdminApp:
         # Dual accent: green left, orange right
         accent_bar = tk.Frame(self._main, height=2, bg=COLORS["bg_medium"])
         accent_bar.pack(fill="x")
-        tk.Frame(accent_bar, height=2, bg=COLORS["accent"],
+        tk.Frame(accent_bar, height=1, bg=COLORS["border"],
                  width=600).pack(side="left")
         tk.Frame(accent_bar, height=2, bg=COLORS["admin"]).pack(
             side="left", fill="x", expand=True)
@@ -685,20 +670,13 @@ class AdminApp:
 
     # ── Navigation ────────────────────────────────────────────────────────────
 
-    _WORKSPACE_KEYS = {"overview", "3d_hub", "git_desktop", "3d_galaxy", "3d_architecture", "3d_security", "3d_agents", "3d_merge",
-                       "watched_repos", "commits", "github_accounts", "customize", "settings", "profile"}
-    _ADMIN_KEYS = {"admin_dashboard", "users", "fleet", "3d_topology", "3d_health", "3d_pipeline", "activity",
+    _WORKSPACE_KEYS = {"overview", "git_desktop", "watched_repos", "commits", "github_accounts", "customize", "settings", "profile"}
+    _ADMIN_KEYS = {"admin_dashboard", "users", "activity",
                    "charts", "global_settings", "my_settings", "account"}
 
     _TITLES = {
         "overview":        "Overview",
-        "3d_hub":          "3D Specialist Hub",
         "git_desktop":     "Git Desktop",
-        "3d_galaxy":       "3D Git Commit Galaxy",
-        "3d_architecture": "3D Codebase Architecture Explorer",
-        "3d_security":     "3D Security Risk Map",
-        "3d_agents":       "AI Multi-Agent Workflow Pipeline",
-        "3d_merge":        "3D Branch Merge Simulator",
         "watched_repos":   "Watched Repositories",
         "commits":         "My Commits",
         "github_accounts": "GitHub Accounts & Repositories",
@@ -707,10 +685,6 @@ class AdminApp:
         "profile":         "My Profile",
         "admin_dashboard": "Admin Dashboard",
         "users":           "User Management",
-        "fleet":           "Tailnet Mesh Fleet & Nodes",
-        "3d_topology":     "3D Device & Network Topology",
-        "3d_health":       "AI Code Health Globe",
-        "3d_pipeline":     "3D Deployment Pipeline",
         "activity":        "Activity Log",
         "charts":          "Usage Charts",
         "global_settings": "Global Settings",
@@ -761,13 +735,7 @@ class AdminApp:
 
         pages = {
             "overview":        self._page_overview,
-            "3d_hub":          lambda: view_3d_pages.render_3d_hub_page(self),
             "git_desktop":     self._page_git_desktop,
-            "3d_galaxy":       lambda: view_3d_pages.render_3d_galaxy_page(self),
-            "3d_architecture": lambda: view_3d_pages.render_3d_architecture_page(self),
-            "3d_security":     lambda: view_3d_pages.render_3d_security_page(self),
-            "3d_agents":       lambda: view_3d_pages.render_3d_agents_page(self),
-            "3d_merge":        lambda: view_3d_pages.render_3d_merge_page(self),
             "watched_repos":   self._page_watched_repos,
             "commits":         self._page_commits,
             "github_accounts": self._page_github_accounts,
@@ -776,10 +744,6 @@ class AdminApp:
             "profile":         self._page_profile,
             "admin_dashboard": self._page_admin_dashboard,
             "users":           self._page_users,
-            "fleet":           self._page_fleet,
-            "3d_topology":     lambda: view_3d_pages.render_3d_topology_page(self),
-            "3d_health":       lambda: view_3d_pages.render_3d_health_page(self),
-            "3d_pipeline":     lambda: view_3d_pages.render_3d_pipeline_page(self),
             "activity":        self._page_activity,
             "charts":          self._page_charts,
             "global_settings": self._page_global_settings,
@@ -807,13 +771,13 @@ class AdminApp:
         def _update_bg(e=None):
             w = hdr_panel.winfo_width()
             if w > 20:
-                pat = get_active_customization().get("pattern", "dot_matrix")
+                pat = get_active_customization().get("pattern", "clean_solid")
                 banner = pattern_utils.generate_panel_banner(w, 80, COLORS["bg_card"], COLORS["accent"], pat)
                 bg_lbl.config(image=banner)
                 bg_lbl._photo = banner
 
         hdr_panel.bind("<Configure>", _update_bg)
-        tk.Frame(hdr_panel, height=2, bg=COLORS["accent"]).pack(fill="x")
+        tk.Frame(hdr_panel, height=1, bg=COLORS["border"]).pack(fill="x")
 
         inner = tk.Frame(hdr_panel, bg=COLORS["bg_card"], padx=20, pady=14)
         inner.pack(fill="both")
@@ -844,9 +808,6 @@ class AdminApp:
         card = self._card(parent)
         card.pack(side="left", fill="both", expand=True, padx=6, pady=6)
 
-        # Top 3px accent color stripe
-        tk.Frame(card, height=3, bg=color).pack(fill="x")
-
         inner = tk.Frame(card, bg=COLORS["bg_card"], padx=16, pady=14)
         inner.pack(fill="both", expand=True)
 
@@ -854,11 +815,10 @@ class AdminApp:
         top_row.pack(fill="x", pady=(0, 6))
 
         # Icon medallion / badge
-        icon_box = tk.Frame(top_row, bg=COLORS["bg_medium"], highlightthickness=1,
-                            highlightbackground=color, padx=6, pady=3)
+        icon_box = tk.Frame(top_row, bg=COLORS["bg_card"], padx=0, pady=0)
         icon_box.pack(side="left")
-        tk.Label(icon_box, text=icon, font=("Segoe UI Emoji", 12),
-                 fg=color, bg=COLORS["bg_medium"]).pack()
+        tk.Label(icon_box, text=icon, font=("Segoe UI Emoji", 11),
+                 fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack()
 
         # Mini live pill
         pill = tk.Frame(top_row, bg=COLORS["bg_card"])
@@ -944,7 +904,7 @@ class AdminApp:
         def _update_hero_bg(e=None):
             w = hero_card.winfo_width()
             if w > 20:
-                pat = get_active_customization().get("pattern", "dot_matrix")
+                pat = get_active_customization().get("pattern", "clean_solid")
                 banner = pattern_utils.generate_hero_card_banner(
                     w, 105, COLORS["bg_card"], COLORS["accent"], pat
                 )
@@ -952,7 +912,7 @@ class AdminApp:
                 hero_bg_lbl._photo = banner
 
         hero_card.bind("<Configure>", _update_hero_bg)
-        tk.Frame(hero_card, height=2, bg=COLORS["accent"]).pack(fill="x")
+        tk.Frame(hero_card, height=1, bg=COLORS["border"]).pack(fill="x")
 
         hero_inner = tk.Frame(hero_card, bg=COLORS["bg_card"], padx=22, pady=16)
         hero_inner.pack(fill="both")
@@ -960,7 +920,7 @@ class AdminApp:
         top_info = tk.Frame(hero_inner, bg=COLORS["bg_card"])
         top_info.pack(fill="x", pady=(0, 6))
 
-        tk.Label(top_info, text=f"Welcome back, {name}! 👋",
+        tk.Label(top_info, text=f"Welcome back, {name}",
                  font=FONTS["heading_lg"], fg=COLORS["text_primary"],
                  bg=COLORS["bg_card"]).pack(side="left")
 
@@ -977,32 +937,11 @@ class AdminApp:
         actions_bar = tk.Frame(hero_inner, bg=COLORS["bg_card"])
         actions_bar.pack(anchor="w")
 
-        btn1 = tk.Button(actions_bar, text="🚀 Review & Commit", font=FONTS["caption"],
+        btn1 = tk.Button(actions_bar, text="Review & commit", font=FONTS["caption"],
                          bg=COLORS["accent"], fg="#ffffff", activebackground=COLORS["accent_hover"],
                          relief="flat", bd=0, cursor="hand2", padx=12, pady=5,
                          command=lambda: self._go("git_desktop"))
         btn1.pack(side="left", padx=(0, 8))
-
-        btn_galaxy = tk.Button(actions_bar, text="🌌 3D Commit Galaxy", font=FONTS["caption"],
-                               bg=COLORS["bg_medium"], fg=COLORS["accent"],
-                               activebackground=COLORS["bg_card_hover"],
-                               relief="flat", bd=0, cursor="hand2", padx=12, pady=5,
-                               command=lambda: self._go("3d_galaxy"))
-        btn_galaxy.pack(side="left", padx=(0, 8))
-
-        btn_arch = tk.Button(actions_bar, text="🏛️ 3D Architecture", font=FONTS["caption"],
-                             bg=COLORS["bg_medium"], fg=COLORS["accent"],
-                             activebackground=COLORS["bg_card_hover"],
-                             relief="flat", bd=0, cursor="hand2", padx=12, pady=5,
-                             command=lambda: self._go("3d_architecture"))
-        btn_arch.pack(side="left", padx=(0, 8))
-
-        btn_sec = tk.Button(actions_bar, text="🛡️ 3D Security", font=FONTS["caption"],
-                            bg=COLORS["bg_medium"], fg=COLORS["danger"],
-                            activebackground=COLORS["bg_card_hover"],
-                            relief="flat", bd=0, cursor="hand2", padx=12, pady=5,
-                            command=lambda: self._go("3d_security"))
-        btn_sec.pack(side="left", padx=(0, 8))
 
         btn2 = tk.Button(actions_bar, text="👥 Admin Users", font=FONTS["caption"],
                          bg=COLORS["bg_medium"], fg=COLORS["text_primary"],
@@ -1011,42 +950,12 @@ class AdminApp:
                          command=lambda: self._go("users"))
         btn2.pack(side="left", padx=(0, 8))
 
-        btn3 = tk.Button(actions_bar, text="🎨 Patterns", font=FONTS["caption"],
+        btn3 = tk.Button(actions_bar, text="Customize", font=FONTS["caption"],
                          bg=COLORS["bg_medium"], fg=COLORS["text_secondary"],
                          activebackground=COLORS["bg_card_hover"],
                          relief="flat", bd=0, cursor="hand2", padx=12, pady=5,
                          command=lambda: self._go("customize"))
         btn3.pack(side="left")
-
-        # 3D Interactive Features Hub Card
-        self._section_hdr(p, "3D INTERACTIVE VISUALIZATIONS", (14, 8))
-        hub3d_card = self._card(p)
-        hub3d_card.pack(fill="x", pady=(0, 16))
-        tk.Frame(hub3d_card, height=3, bg=COLORS["accent"]).pack(fill="x")
-        hub_inner = tk.Frame(hub3d_card, bg=COLORS["bg_card"], padx=18, pady=14)
-        hub_inner.pack(fill="both")
-
-        tk.Label(hub_inner, text="🌌 CommitMaster 3D Interactive Hub", font=FONTS["heading_sm"],
-                 fg=COLORS["text_primary"], bg=COLORS["bg_card"]).pack(anchor="w")
-        tk.Label(hub_inner, text="Hardware-accelerated 3D WebGL visualizations of Git history, codebase architecture, security risk heatmaps, and mesh network topologies.",
-                 font=FONTS["caption"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack(anchor="w", pady=(2, 10))
-
-        hub_btn_row = tk.Frame(hub_inner, bg=COLORS["bg_card"])
-        hub_btn_row.pack(fill="x")
-
-        def _make_hub_btn(parent, icon, text, key, color):
-            b = tk.Button(parent, text=f"{icon} {text}", font=FONTS["caption"],
-                          bg=COLORS["bg_medium"], fg=color, activebackground=COLORS["bg_card_hover"],
-                          relief="flat", bd=0, cursor="hand2", padx=12, pady=6,
-                          command=lambda: self._go(key))
-            b.pack(side="left", padx=(0, 8), pady=2)
-
-        _make_hub_btn(hub_btn_row, "🌌", "Commit Galaxy", "3d_galaxy", COLORS["accent"])
-        _make_hub_btn(hub_btn_row, "🏛️", "Architecture", "3d_architecture", COLORS["accent"])
-        _make_hub_btn(hub_btn_row, "🛡️", "Security Risk Map", "3d_security", COLORS["danger"])
-        _make_hub_btn(hub_btn_row, "🤖", "AI Multi-Agent", "3d_agents", COLORS["info"])
-        _make_hub_btn(hub_btn_row, "🔀", "Merge Simulator", "3d_merge", COLORS["warning"])
-        _make_hub_btn(hub_btn_row, "🌐", "Device Topology", "3d_topology", COLORS["admin"])
 
         # My personal stats
         self._section_hdr(p, "MY ACTIVITY", (0, 8))
@@ -1104,8 +1013,8 @@ class AdminApp:
         hdr_row.pack(fill="x", pady=(0, 4))
 
         tk.Label(
-            hdr_row, text="⚡ Local Repository Scanner & AI Push Preview",
-            font=FONTS["heading_sm"], fg=COLORS["accent"], bg=COLORS["bg_card"]
+            hdr_row, text="Local changes",
+            font=FONTS["heading_sm"], fg=COLORS["text_primary"], bg=COLORS["bg_card"]
         ).pack(side="left")
 
         ai_text, ai_active = ai_messages.get_ai_status_display(cfg)
@@ -1119,7 +1028,7 @@ class AdminApp:
         if provider in ("bionic", "ollama") and not ai_active:
             def _async_detect():
                 m = ai_messages.detect_model(cfg, force=False)
-                local_lbl = "Ollama" if provider == "ollama" else "Local AI"
+                local_lbl = "Ollama" if provider == "ollama" else "Local model"
                 if m:
                     def _update():
                         try:
@@ -1134,14 +1043,11 @@ class AdminApp:
                         self.root.after(0, _update)
                     except (tk.TclError, RuntimeError):
                         pass
-                        self.root.after(0, _update)
-                    except (tk.TclError, RuntimeError):
-                        pass
             threading.Thread(target=_async_detect, daemon=True).start()
 
         tk.Label(
             card,
-            text="Scan your local repository for uncommitted files, inspect AI-generated commit comments, edit them as you see fit, and approve to push to GitHub.",
+            text="Find uncommitted files, review the suggested commit message, edit it, then approve the push.",
             font=FONTS["body_sm"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]
         ).pack(anchor="w", pady=(0, 12))
 
@@ -1220,7 +1126,7 @@ class AdminApp:
         self._add_hover(add_btn, COLORS["bg_card_hover"], COLORS["bg_medium"])
 
         scan_btn = tk.Button(
-            sel_bar, text="⚡ Scan for Changes Now", font=FONTS["label_bold"],
+            sel_bar, text="Scan for changes", font=FONTS["label_bold"],
             fg="white", bg=COLORS["accent"],
             activebackground=COLORS["accent_hover"], activeforeground="white",
             relief="flat", bd=0, cursor="hand2", padx=12, pady=4,
@@ -1249,12 +1155,12 @@ class AdminApp:
             if not repo or not os.path.isdir(repo):
                 empty_box = tk.Frame(content_container, bg=COLORS["bg_medium"], padx=16, pady=20)
                 empty_box.pack(fill="x")
-                tk.Label(empty_box, text="📂 No Local Repository Selected",
+                tk.Label(empty_box, text="No repository selected",
                          font=FONTS["label_bold"], fg=COLORS["text_primary"], bg=COLORS["bg_medium"]).pack(anchor="w")
                 tk.Label(empty_box,
                          text="Click '＋ Add Local Repo' above to choose a Git repository folder on your PC.",
                          font=FONTS["body_sm"], fg=COLORS["text_secondary"], bg=COLORS["bg_medium"]).pack(anchor="w", pady=(4, 10))
-                tk.Button(empty_box, text="📁 Choose Local Repository Folder", font=FONTS["label_bold"],
+                tk.Button(empty_box, text="Choose a repository folder", font=FONTS["label_bold"],
                           fg="white", bg=COLORS["accent"], relief="flat", bd=0, padx=14, pady=6,
                           command=add_local_folder).pack(anchor="w")
                 branch_lbl.config(text="")
@@ -1305,7 +1211,7 @@ class AdminApp:
                                  font=FONTS["label_bold"], fg=COLORS["success"], bg=COLORS["bg_card"]).pack(anchor="w")
                         tk.Label(clean_f,
                                  text="No uncommitted changes detected. All files are up to date and clean.\n"
-                                      "Make edits to any file in your project, then click '⚡ Scan for Changes Now' to generate comments and push.",
+                                      "Make edits to any file in your project, then click 'Scan for changes' to generate comments and push.",
                                  font=FONTS["body_sm"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack(anchor="w", pady=(4, 8))
                         btn_row = tk.Frame(clean_f, bg=COLORS["bg_card"])
                         btn_row.pack(anchor="w")
@@ -1315,6 +1221,20 @@ class AdminApp:
                         tk.Button(btn_row, text="🖥️ Open in Git Desktop", font=FONTS["caption"],
                                   fg=COLORS["accent"], bg=COLORS["bg_medium"], relief="flat", bd=0, padx=10, pady=4,
                                   command=lambda: self._nav_to("git_desktop")).pack(side="left")
+                        op = git_ops.active_operation(repo) or (
+                            getattr(self, "_gd_last_op", None)
+                            if getattr(getattr(self, "_gd_last_op", None), "repo", None) == repo
+                            else None
+                        )
+                        if op is not None:
+                            def _dismiss_op():
+                                self._gd_last_op = None
+                                try:
+                                    if content_container.winfo_exists():
+                                        render_scanner_content()
+                                except tk.TclError:
+                                    pass
+                            OperationPanel(content_container, op, on_dismiss=_dismiss_op).pack(fill="x", pady=(8, 0))
                         return
 
                     # ── Uncommitted Changes Display ───────────────────────────────────
@@ -1866,10 +1786,22 @@ class AdminApp:
 
         def do_test():
             ok, info, msg = verify_github_token(account.get("github_token", ""))
-            if ok:
-                status_label.config(text=f"✔ Connected: {msg}", fg=COLORS["success"])
-            else:
-                status_label.config(text=f"✖ {msg}", fg=COLORS["error"])
+
+            def _apply_status():
+                try:
+                    if not status_label.winfo_exists():
+                        return
+                    if ok:
+                        status_label.config(text=f"✔ Connected: {msg}", fg=COLORS["success"])
+                    else:
+                        status_label.config(text=f"✖ {msg}", fg=COLORS["error"])
+                except tk.TclError:
+                    pass
+
+            try:
+                self.root.after(0, _apply_status)
+            except (tk.TclError, RuntimeError):
+                pass
 
         threading.Thread(target=do_test, daemon=True).start()
 
@@ -1896,11 +1828,16 @@ class AdminApp:
             return
 
         def show_result(op):
-            success, msg = git_ops.push_result_text(op)
-            if success:
-                messagebox.showinfo("Push Succeeded", msg, parent=self.root)
-            else:
-                messagebox.showerror("Push Failed", f"Could not push {name}:\n\n{msg}", parent=self.root)
+            try:
+                if not self.root.winfo_exists():
+                    return
+                success, msg = git_ops.push_result_text(op)
+                if success:
+                    messagebox.showinfo("Push Succeeded", msg, parent=self.root)
+                else:
+                    messagebox.showerror("Push Failed", f"Could not push {name}:\n\n{msg}", parent=self.root)
+            except (tk.TclError, RuntimeError):
+                pass
 
         git_ops.push_in_background(
             self.root, repo_path,
@@ -2023,7 +1960,7 @@ class AdminApp:
         if provider in ("bionic", "ollama") and not ai_active:
             def _async_detect_gd():
                 m = ai_messages.detect_model(cfg, force=False)
-                local_lbl = "Ollama" if provider == "ollama" else "Local AI"
+                local_lbl = "Ollama" if provider == "ollama" else "Local model"
                 if m:
                     def _update():
                         try:
@@ -2063,7 +2000,7 @@ class AdminApp:
             tk.Label(no_repo_box,
                      text="Link a GitHub repository under 'Watched Repos' or add a local folder to start using Git Desktop.",
                      font=FONTS["body_md"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack(anchor="w", pady=(6, 16))
-            tk.Button(no_repo_box, text="📁 Choose Local Repository Folder", font=FONTS["label_bold"],
+            tk.Button(no_repo_box, text="Choose a repository folder", font=FONTS["label_bold"],
                       fg="white", bg=COLORS["accent"], relief="flat", bd=0, padx=16, pady=8,
                       command=self._gd_add_local_repo).pack(anchor="w")
             return
@@ -2300,12 +2237,17 @@ class AdminApp:
         repo_to_push = self._gd_selected_repo
 
         def done(op):
-            ok, msg = git_ops.push_result_text(op)
-            if ok:
-                messagebox.showinfo("Push Succeeded", msg, parent=self.root)
-                self._nav_to("git_desktop")
-            else:
-                messagebox.showerror("Push Failed", f"Could not push to GitHub:\n\n{msg}", parent=self.root)
+            try:
+                if not self.root.winfo_exists():
+                    return
+                ok, msg = git_ops.push_result_text(op)
+                if ok:
+                    messagebox.showinfo("Push Succeeded", msg, parent=self.root)
+                    self._nav_to("git_desktop")
+                else:
+                    messagebox.showerror("Push Failed", f"Could not push to GitHub:\n\n{msg}", parent=self.root)
+            except (tk.TclError, RuntimeError):
+                pass
 
         git_ops.push_in_background(
             self.root, repo_to_push,
@@ -2367,7 +2309,7 @@ class AdminApp:
         self._add_hover(list_btn, COLORS["bg_card_hover"], COLORS["bg_card_hover"] if is_list else COLORS["bg_card"])
 
         status_btn = tk.Button(
-            sub_tab_bar, text="📊 Repository Status, Logs & AI Recommendations",
+            sub_tab_bar, text="📊 Repository Status, Logs & Recommendations",
             font=FONTS["label_bold"],
             fg=COLORS["accent"] if not is_list else COLORS["text_secondary"],
             bg=COLORS["bg_card_hover"] if not is_list else COLORS["bg_card"],
@@ -2597,7 +2539,7 @@ class AdminApp:
 
         # Status & AI Recommendations button (Feature 2)
         status_btn = tk.Button(
-            right_ctrl, text="📊 Status & AI Insights", font=FONTS["caption"],
+            right_ctrl, text="📊 Status & Insights", font=FONTS["caption"],
             fg="white", bg=COLORS["accent"], relief="flat", bd=0, cursor="hand2",
             padx=10, pady=5,
             command=lambda p=lp, rname=repo["repo_name"]: self._wr_switch_sub_tab("status", p or rname)
@@ -2760,7 +2702,22 @@ class AdminApp:
                     )
 
                 cfg = load_config()
-                groups = commit_engine.build_groups(uncommitted, sensitive_patterns=[])
+                # Same secret checks as the interactive commit path (see user_dashboard).
+                screen = commit_engine.screen_unattended_commit(
+                    repo_path, uncommitted, cfg.get("sensitive_patterns", []))
+                if screen["blocking"]:
+                    listing = "\n".join(f"• {p}: {', '.join(t)}" for p, t in list(screen["blocking"].items())[:10])
+                    raise commit_engine.GitError(
+                        "Auto-commit stopped before committing anything, because these files may "
+                        f"contain secrets or unsafe code:\n{listing}\n\n"
+                        "Open the Changes view to review them. Nothing was committed or pushed."
+                    )
+                groups = screen["groups"]
+                if not groups:
+                    raise commit_engine.GitError(
+                        "Nothing safe to auto-commit: every pending file matched a sensitive-file "
+                        "rule. Nothing was committed or pushed.")
+                commit_engine.ensure_author_identity(repo_path, acc, self.user)
                 msgs = ai_messages.generate_messages(cfg, repo_path, groups)
                 summary_line = ""
                 for grp, f_list in groups.items():
@@ -2770,38 +2727,59 @@ class AdminApp:
                     summary_line = commit_engine.stage_and_commit(repo_path, f_list, m, confirmed=True)
                     db.log_commit(self.user["id"], repo_path, m, len(f_list), summary_line.split()[0] if summary_line else "")
 
-                push_ok, push_msg = False, ""
                 if acc:
-                    push_ok, push_msg = commit_engine.push_repo_with_account(repo_path, acc, confirmed=True)
+                    push_res = commit_engine.push_repo_with_account(repo_path, acc, confirmed=True)
                 else:
-                    push_ok, push_msg = commit_engine.push(repo_path, confirmed=True)
+                    push_res = commit_engine.push(repo_path, confirmed=True)
+                push_ok = getattr(push_res, "outcome", None) in ("success", "no_remote_update")
+                push_msg = getattr(push_res, "message", str(push_res))
 
                 def _finish():
-                    if push_ok:
-                        messagebox.showinfo(
-                            "Committed & Pushed",
-                            f"Successfully committed and pushed to GitHub account {acc_label}!\n\nCommit: {summary_line}",
-                            parent=self.root
-                        )
-                    else:
-                        messagebox.showinfo(
-                            "Committed Locally",
-                            f"Files committed locally with author {acc_label}.\nPush status: {push_msg}",
-                            parent=self.root
-                        )
-                    self._nav_to("watched_repos")
+                    try:
+                        if not self.root.winfo_exists():
+                            return
+                        if push_ok:
+                            messagebox.showinfo(
+                                "Committed & Pushed",
+                                f"Successfully committed and pushed to GitHub account {acc_label}!\n\nCommit: {summary_line}",
+                                parent=self.root
+                            )
+                        else:
+                            messagebox.showinfo(
+                                "Committed Locally",
+                                f"Files committed locally with author {acc_label}.\nPush status: {push_msg}",
+                                parent=self.root
+                            )
+                        self._nav_to("watched_repos")
+                    except (tk.TclError, RuntimeError):
+                        pass
 
-                self.root.after(0, _finish)
+                try:
+                    self.root.after(0, _finish)
+                except (tk.TclError, RuntimeError):
+                    pass
             except Exception as exc:
                 log.error("Auto-commit error: %s", exc)
-                self.root.after(0, lambda: messagebox.showerror("Commit Failed", f"Auto-commit encountered an error:\n{exc}", parent=self.root))
+                err_msg = str(exc)
+
+                def _show_err():
+                    try:
+                        if self.root.winfo_exists():
+                            messagebox.showerror("Commit Failed", f"Auto-commit encountered an error:\n{err_msg}", parent=self.root)
+                    except (tk.TclError, RuntimeError):
+                        pass
+
+                try:
+                    self.root.after(0, _show_err)
+                except (tk.TclError, RuntimeError):
+                    pass
 
         threading.Thread(target=_do_auto_commit, daemon=True).start()
 
     def _refresh_ai_recommendations(self, repo_path: str):
         """Invalidate cache and re-run AI recommendations generation."""
         repo_analyzer.invalidate_repo_recommendations(repo_path)
-        messagebox.showinfo("Refreshed", "Generating fresh AI recommendations for this repository...", parent=self.root)
+        messagebox.showinfo("Refreshed", "Generating fresh recommendations for this repository...", parent=self.root)
         self._nav_to("watched_repos")
 
     def _render_repo_status_tab(self, parent, watched_all: List[Dict]):
@@ -2817,7 +2795,7 @@ class AdminApp:
             empty.pack(fill="x", pady=(0, 10))
             tk.Label(empty, text="📂 No linked local repositories available to analyze.",
                      font=FONTS["heading_sm"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack(anchor="w")
-            tk.Label(empty, text="Link a local folder to any of your watched repositories or add a local repo to view bugs, logs, and AI recommendations.",
+            tk.Label(empty, text="Link a local folder to any of your watched repositories or add a local repo to view bugs, logs, and recommendations.",
                      font=FONTS["caption"], fg=COLORS["text_muted"], bg=COLORS["bg_card"]).pack(anchor="w", pady=(4, 12))
             tk.Button(
                 empty, text="📁 Add Local Repository", font=FONTS["label_bold"],
@@ -2882,7 +2860,7 @@ class AdminApp:
         self._add_hover(ref_btn, COLORS["bg_card_hover"], COLORS["bg_medium"])
 
         re_ai_btn = tk.Button(
-            right_actions, text="🤖 Refresh AI Recommendations", font=FONTS["caption"],
+            right_actions, text="🔄 Refresh Recommendations", font=FONTS["caption"],
             fg=COLORS["accent"], bg=COLORS["bg_medium"], relief="flat", bd=0, cursor="hand2",
             padx=10, pady=5,
             command=lambda p=active_path: self._refresh_ai_recommendations(p)
@@ -2994,7 +2972,7 @@ class AdminApp:
                      font=FONTS["body_md"], fg=COLORS["success"], bg=COLORS["bg_card"]).pack(anchor="w", pady=4)
 
         # ── Section 2: 🤖 AI Recommendations & Insights ──────────────────────
-        self._section_title(parent, "AI RECOMMENDATIONS & REPOSITORY INSIGHTS", pady=(10, 8))
+        self._section_title(parent, "RECOMMENDATIONS & REPOSITORY INSIGHTS", pady=(10, 8))
 
         rec_card = self._card(parent, padx=16, pady=12)
         rec_card.pack(fill="x", pady=(0, 14))
@@ -3280,7 +3258,7 @@ class AdminApp:
         family = self._custom_font_family.get()
         scale = self._custom_font_scale.get()
         density = self._custom_density.get()
-        pattern = getattr(self, "_custom_pattern", "dot_matrix")
+        pattern = getattr(self, "_custom_pattern", "clean_solid")
         auto_push = 1 if self._custom_auto_push.get() else 0
 
         db.update_preferences(
@@ -3314,9 +3292,9 @@ class AdminApp:
             font_family="Segoe UI",
             font_scale="standard",
             ui_density="comfortable",
-            bg_pattern="dot_matrix",
+            bg_pattern="clean_solid",
         )
-        apply_customization("github_dark", "green", "Segoe UI", "standard", "comfortable", "dot_matrix")
+        apply_customization("github_dark", "green", "Segoe UI", "standard", "comfortable", "clean_solid")
         self._rebuild_ui("customize")
 
     def _page_settings(self):
@@ -3335,7 +3313,7 @@ class AdminApp:
 
         self._create_page_header_panel(
             p, "CommitMaster Settings",
-            "Personal monitoring intervals, IDE integration hooks, and AI assistance configurations.",
+            "Personal monitoring intervals, IDE integration hooks, and commit message configurations.",
             icon="⚙️"
         )
 
@@ -3429,7 +3407,7 @@ class AdminApp:
         # AI card
         ai_card = self._card(p, padx=20, pady=16)
         ai_card.pack(fill="x", pady=(0, 12))
-        tk.Label(ai_card, text="AI Providers & API Keys",
+        tk.Label(ai_card, text="Commit Message Providers & API Keys",
                  font=FONTS["heading_sm"], fg=COLORS["text_primary"],
                  bg=COLORS["bg_card"]).pack(anchor="w")
         tk.Label(ai_card, text="Configure OpenAI, Claude, Google Gemini, or local models (LM Studio / Ollama).",
@@ -3499,7 +3477,7 @@ class AdminApp:
             color = COLORS["success"] if ok else COLORS["error"]
             self._admin_test_lbl.config(text=("✔ " if ok else "✖ ") + msg.split("\n")[0], fg=color)
 
-        tk.Button(test_f, text="🔌 Test AI Connection", font=FONTS["label"],
+        tk.Button(test_f, text="🔌 Test Connection", font=FONTS["label"],
                   fg=COLORS["text_primary"], bg=COLORS["bg_medium"],
                   activebackground=COLORS["bg_card_hover"], activeforeground=COLORS["text_primary"],
                   relief="flat", bd=0, cursor="hand2", padx=10, pady=4, command=_test_ai_admin).pack(side="left")
@@ -4451,687 +4429,6 @@ class AdminApp:
 
         charts.build_admin_analytics(p, days=30)
 
-    def _page_fleet(self):
-        """Display connected Tailnet mesh peer nodes, health, and distributed GPU AI nodes."""
-        p = self._pad()
-
-        def _header_actions(parent):
-            btn_box = tk.Frame(parent, bg=COLORS["bg_card"])
-            btn_box.pack(side="right")
-
-            pass_btn = tk.Button(
-                btn_box, text="🎫  Create Temporary Pass", font=FONTS["label_bold"],
-                bg=COLORS["admin"], fg="white",
-                activebackground=COLORS["admin_dark"], activeforeground="white",
-                relief="flat", cursor="hand2", padx=12, pady=5,
-                command=self._show_create_temporary_pass_modal
-            )
-            pass_btn.pack(side="right", padx=(6, 0))
-            self._add_hover(pass_btn, COLORS["admin_dark"], COLORS["admin"])
-
-            inv_btn = tk.Button(
-                btn_box, text="➕  Invite Friend", font=FONTS["label_bold"],
-                bg=COLORS["accent"], fg="white",
-                activebackground=COLORS["accent_hover"], activeforeground="white",
-                relief="flat", cursor="hand2", padx=12, pady=5,
-                command=self._show_invite_friend_modal
-            )
-            inv_btn.pack(side="right", padx=(6, 0))
-            self._add_hover(inv_btn, COLORS["accent_hover"], COLORS["accent"])
-
-            ref_btn = tk.Button(
-                btn_box, text="🔄  Refresh Fleet", font=FONTS["label_bold"],
-                bg=COLORS["bg_medium"], fg=COLORS["accent"],
-                activebackground=COLORS["bg_card_hover"], activeforeground=COLORS["accent"],
-                relief="flat", cursor="hand2", padx=12, pady=5,
-                command=lambda: self._go("fleet")
-            )
-            ref_btn.pack(side="right", padx=(6, 0))
-            self._add_hover(ref_btn, COLORS["bg_card_hover"], COLORS["bg_medium"])
-
-            srv_btn = tk.Button(
-                btn_box, text="🔌  Launch Server Hub", font=FONTS["label_bold"],
-                bg=COLORS["admin"], fg="white",
-                activebackground=COLORS["admin_dark"], activeforeground="white",
-                relief="flat", cursor="hand2", padx=12, pady=5,
-                command=self._launch_tailnet_hub
-            )
-            srv_btn.pack(side="right")
-            self._add_hover(srv_btn, COLORS["admin_dark"], COLORS["admin"])
-
-        self._create_page_header_panel(
-            p, "Tailnet Mesh Fleet & Nodes",
-            "Real-time topology, encrypted peer device health, MagicDNS resolution & distributed AI nodes.",
-            icon="📡",
-            actions_fn=_header_actions
-        )
-
-        from commitmaster import tailscale_service
-
-        is_installed = tailscale_service.is_tailscale_installed()
-        is_conn = tailscale_service.is_tailnet_connected() if is_installed else False
-        ts_ip = tailscale_service.get_tailscale_ip() if is_installed else "Not Installed"
-        hostname = tailscale_service.get_device_hostname()
-        ts_user = tailscale_service.get_tailnet_user() if is_installed else None
-        user_label = ts_user.get("LoginName", "N/A") if ts_user else "Local Only"
-        peers = tailscale_service.get_tailnet_peers() if is_installed else []
-        ai_nodes = tailscale_service.discover_tailnet_ai_nodes() if is_installed else []
-
-        stats_row = tk.Frame(p, bg=COLORS["bg_dark"])
-        stats_row.pack(fill="x", pady=(0, 16))
-
-        online_peers = sum(1 for pr in peers if pr.get("online"))
-        self._stat_card(stats_row, "This Machine", hostname,
-                        COLORS["accent"] if is_conn else COLORS["text_secondary"],
-                        "💻", subtitle=f"IP: {ts_ip}")
-        self._stat_card(stats_row, "Tailnet Mesh", f"{len(peers)} Peers",
-                        COLORS["info"], "🌐", subtitle=f"{online_peers} online now")
-        self._stat_card(stats_row, "Mesh Identity", user_label.split("@")[0] if "@" in user_label else user_label,
-                        COLORS["admin"], "🛡️", subtitle="Verified via Whois")
-        self._stat_card(stats_row, "AI Nodes", f"{len(ai_nodes)} Active",
-                        COLORS["warning"] if ai_nodes else COLORS["text_secondary"],
-                        "🤖", subtitle="GPU compute pooling")
-
-        peers_card = self._card(p, padx=20, pady=16)
-        peers_card.pack(fill="x", pady=(0, 16))
-
-        hdr_row = tk.Frame(peers_card, bg=COLORS["bg_card"])
-        hdr_row.pack(fill="x", pady=(0, 12))
-        tk.Label(hdr_row, text="💻  Tailnet Peer Devices & Status", font=FONTS["heading_sm"],
-                 fg=COLORS["text_primary"], bg=COLORS["bg_card"]).pack(side="left")
-
-        if not peers:
-            empty_box = tk.Frame(peers_card, bg=COLORS["bg_card"], pady=20)
-            empty_box.pack(fill="x")
-            tk.Label(empty_box, text="No peer nodes detected on this Tailnet.", font=FONTS["body_md"],
-                     fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack()
-            tk.Label(empty_box, text="Connect other laptops or devices using the same Tailscale account to see them here.",
-                     font=FONTS["caption"], fg=COLORS["text_muted"], bg=COLORS["bg_card"]).pack(pady=(4, 0))
-        else:
-            for peer in peers:
-                p_row = tk.Frame(peers_card, bg=COLORS["bg_medium"], padx=14, pady=10,
-                                 highlightthickness=1, highlightbackground=COLORS["border"])
-                p_row.pack(fill="x", pady=4)
-
-                os_name = peer.get("os", "").lower()
-                os_icon = "💻" if "windows" in os_name else ("📱" if "ios" in os_name or "android" in os_name else "🐧")
-
-                icon_lbl = tk.Label(p_row, text=os_icon, font=("Segoe UI Emoji", 14),
-                                    bg=COLORS["bg_medium"], fg=COLORS["text_primary"])
-                icon_lbl.pack(side="left", padx=(0, 10))
-
-                info_col = tk.Frame(p_row, bg=COLORS["bg_medium"])
-                info_col.pack(side="left", fill="both", expand=True)
-
-                title_row = tk.Frame(info_col, bg=COLORS["bg_medium"])
-                title_row.pack(fill="x")
-
-                tk.Label(title_row, text=peer["hostname"], font=FONTS["label_bold"],
-                         fg=COLORS["text_primary"], bg=COLORS["bg_medium"]).pack(side="left")
-
-                dns_txt = peer.get("dns_name") or peer.get("ip")
-                tk.Label(title_row, text=f"({dns_txt})", font=FONTS["caption"],
-                         fg=COLORS["text_muted"], bg=COLORS["bg_medium"]).pack(side="left", padx=(8, 0))
-
-                sub_txt = f"OS: {peer.get('os', 'Unknown').capitalize()} • IP: {peer.get('ip')}"
-                if peer.get("last_seen"):
-                    sub_txt += f" • Last seen: {peer['last_seen'][:10]}"
-                tk.Label(info_col, text=sub_txt, font=FONTS["caption"],
-                         fg=COLORS["text_secondary"], bg=COLORS["bg_medium"]).pack(anchor="w", pady=(2, 0))
-
-                is_on = peer.get("online", False)
-                status_badge = tk.Label(
-                    p_row,
-                    text="● ONLINE" if is_on else "○ OFFLINE",
-                    font=("Segoe UI", 9, "bold"),
-                    fg=COLORS["success"] if is_on else COLORS["text_muted"],
-                    bg=COLORS["bg_medium"],
-                    padx=10, pady=4
-                )
-                status_badge.pack(side="right")
-
-        # ── Registered Team Members & Friends Card ─────────────────────────────
-        members_card = self._card(p, padx=20, pady=16)
-        members_card.pack(fill="x", pady=(0, 16))
-
-        m_hdr = tk.Frame(members_card, bg=COLORS["bg_card"])
-        m_hdr.pack(fill="x", pady=(0, 12))
-        tk.Label(m_hdr, text="👥  Registered Friends & Team Nodes", font=FONTS["heading_sm"],
-                 fg=COLORS["text_primary"], bg=COLORS["bg_card"]).pack(side="left")
-
-        # Query members from database
-        members = []
-        active_invites = []
-        try:
-            import sqlite3
-            for db_cand in [os.path.join(APP_DIR, "server_commitmaster.db"), os.path.join(APP_DIR, "commitmaster.db")]:
-                if os.path.exists(db_cand):
-                    s_conn = sqlite3.connect(db_cand)
-                    s_conn.row_factory = sqlite3.Row
-                    if not members:
-                        try:
-                            members = s_conn.execute("""
-                                SELECT nm.*, u.username, u.full_name,
-                                       (SELECT COUNT(*) FROM commit_activity WHERE user_id = nm.user_id) as commits_count
-                                FROM network_members nm
-                                LEFT JOIN users u ON nm.user_id = u.id
-                                ORDER BY nm.last_seen DESC
-                            """).fetchall()
-                        except Exception:
-                            pass
-                    if not active_invites:
-                        try:
-                            active_invites = s_conn.execute("""
-                                SELECT * FROM network_invites
-                                WHERE status = 'active'
-                                ORDER BY created_at DESC LIMIT 20
-                            """).fetchall()
-                        except Exception:
-                            pass
-                    s_conn.close()
-        except Exception:
-            pass
-
-        if not members:
-            empty_m = tk.Frame(members_card, bg=COLORS["bg_card"], pady=16)
-            empty_m.pack(fill="x")
-            tk.Label(empty_m, text="No friends or team devices have registered with your hub yet.",
-                     font=FONTS["body_md"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack()
-            tk.Label(empty_m, text="Share your CommitMaster package with friends. The app will automatically guide them through installing Tailscale and joining your network.",
-                     font=FONTS["caption"], fg=COLORS["text_muted"], bg=COLORS["bg_card"]).pack(pady=(4, 10))
-            add_friend_btn = tk.Button(
-                empty_m, text="➕  Invite Friends & View Hub Address", font=FONTS["label_bold"],
-                bg=COLORS["accent"], fg="white", activebackground=COLORS["accent_hover"],
-                relief="flat", cursor="hand2", padx=14, pady=6,
-                command=self._show_invite_friend_modal
-            )
-            add_friend_btn.pack()
-            self._add_hover(add_friend_btn, COLORS["accent_hover"], COLORS["accent"])
-        else:
-            for mem in members:
-                m_row = tk.Frame(members_card, bg=COLORS["bg_medium"], padx=14, pady=10,
-                                 highlightthickness=1, highlightbackground=COLORS["border"])
-                m_row.pack(fill="x", pady=4)
-
-                m_icon = tk.Label(m_row, text="👤", font=("Segoe UI Emoji", 14),
-                                  bg=COLORS["bg_medium"], fg=COLORS["text_primary"])
-                m_icon.pack(side="left", padx=(0, 10))
-
-                m_info = tk.Frame(m_row, bg=COLORS["bg_medium"])
-                m_info.pack(side="left", fill="both", expand=True)
-
-                m_title = tk.Frame(m_info, bg=COLORS["bg_medium"])
-                m_title.pack(fill="x")
-
-                disp_name = mem["display_name"] or mem["username"] or mem["tailscale_login"]
-                tk.Label(m_title, text=disp_name, font=FONTS["label_bold"],
-                         fg=COLORS["text_primary"], bg=COLORS["bg_medium"]).pack(side="left")
-                tk.Label(m_title, text=f"({mem['tailscale_login']})", font=FONTS["caption"],
-                         fg=COLORS["text_muted"], bg=COLORS["bg_medium"]).pack(side="left", padx=(8, 0))
-
-                sub_info = f"Host: {mem.get('node_hostname') or 'Unknown'} • IP: {mem.get('node_ip') or 'N/A'} • Synced Commits: {mem.get('commits_count', 0)} • Last seen: {str(mem.get('last_seen', ''))[:16]}"
-                tk.Label(m_info, text=sub_info, font=FONTS["caption"],
-                         fg=COLORS["text_secondary"], bg=COLORS["bg_medium"]).pack(anchor="w", pady=(2, 0))
-
-                access_type = mem.get("access_type") or "temporary"
-                expires_at = mem.get("expires_at")
-                status_val = mem.get("status", "pending")
-
-                time_remaining_str = ""
-                if access_type == "temporary" and expires_at and status_val == "approved":
-                    try:
-                        from datetime import datetime
-                        exp_dt = datetime.strptime(expires_at, "%Y-%m-%d %H:%M:%S")
-                        now_dt = datetime.now()
-                        if now_dt > exp_dt:
-                            status_val = "expired"
-                        else:
-                            diff = exp_dt - now_dt
-                            hours_left = int(diff.total_seconds() // 3600)
-                            mins_left = int((diff.total_seconds() % 3600) // 60)
-                            if hours_left >= 24:
-                                days = hours_left // 24
-                                time_remaining_str = f"{days}d {hours_left % 24}h left"
-                            elif hours_left > 0:
-                                time_remaining_str = f"{hours_left}h {mins_left}m left"
-                            else:
-                                time_remaining_str = f"{mins_left}m left"
-                    except Exception:
-                        pass
-
-                if status_val == "approved":
-                    if access_type == "permanent":
-                        status_text = "● APPROVED (Permanent)"
-                        status_color = COLORS["success"]
-                    else:
-                        status_text = f"⏱ TEMPORARY ({time_remaining_str})"
-                        status_color = "#38bdf8"
-                elif status_val == "pending":
-                    status_text = "⏳ PENDING APPROVAL"
-                    status_color = COLORS["warning"]
-                elif status_val == "expired":
-                    status_text = "🔒 EXPIRED"
-                    status_color = COLORS["error"]
-                else:
-                    status_text = "🚫 REVOKED"
-                    status_color = COLORS["error"]
-
-                act_box = tk.Frame(m_row, bg=COLORS["bg_medium"])
-                act_box.pack(side="right")
-
-                tk.Label(act_box, text=status_text, font=("Segoe UI", 8, "bold"),
-                         fg=status_color, bg=COLORS["bg_medium"], padx=6).pack(side="left", padx=(0, 8))
-
-                temp_btn = tk.Button(
-                    act_box, text="⏱ Grant Temporary", font=FONTS["caption"],
-                    bg=COLORS["bg_dark"], fg="#38bdf8", relief="flat", cursor="hand2", padx=8, pady=3,
-                    command=lambda m=dict(mem): self._grant_temporary_access_modal(m)
-                )
-                temp_btn.pack(side="left", padx=(0, 4))
-
-                if access_type != "permanent" or status_val != "approved":
-                    perm_btn = tk.Button(
-                        act_box, text="✔ Permanent", font=FONTS["caption"],
-                        bg=COLORS["bg_dark"], fg=COLORS["success"], relief="flat", cursor="hand2", padx=8, pady=3,
-                        command=lambda mid=mem["id"]: self._grant_permanent_access(mid)
-                    )
-                    perm_btn.pack(side="left", padx=(0, 4))
-
-                if status_val != "revoked":
-                    rev_btn = tk.Button(
-                        act_box, text="🔒 Revoke", font=FONTS["caption"],
-                        bg=COLORS["bg_dark"], fg=COLORS["error"], relief="flat", cursor="hand2", padx=8, pady=3,
-                        command=lambda mid=mem["id"]: self._update_network_member_access(mid, "revoked")
-                    )
-                    rev_btn.pack(side="left")
-
-        # ── Active Temporary Guest Passes Card ─────────────────────────────
-        inv_card = self._card(p, padx=20, pady=16)
-        inv_card.pack(fill="x", pady=(0, 16))
-
-        inv_hdr = tk.Frame(inv_card, bg=COLORS["bg_card"])
-        inv_hdr.pack(fill="x", pady=(0, 12))
-        tk.Label(inv_hdr, text="🎫  Active Temporary Guest Passes", font=FONTS["heading_sm"],
-                 fg=COLORS["text_primary"], bg=COLORS["bg_card"]).pack(side="left")
-
-        new_pass_btn = tk.Button(
-            inv_hdr, text="＋ New Temporary Pass", font=FONTS["caption"],
-            bg=COLORS["admin"], fg="white", activebackground=COLORS["admin_dark"],
-            relief="flat", cursor="hand2", padx=10, pady=4,
-            command=self._show_create_temporary_pass_modal
-        )
-        new_pass_btn.pack(side="right")
-        self._add_hover(new_pass_btn, COLORS["admin_dark"], COLORS["admin"])
-
-        if not active_invites:
-            empty_inv = tk.Frame(inv_card, bg=COLORS["bg_card"], pady=10)
-            empty_inv.pack(fill="x")
-            tk.Label(empty_inv, text="No active temporary passes. Click 'New Temporary Pass' to generate one.",
-                     font=FONTS["body_sm"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack()
-        else:
-            for inv in active_invites:
-                i_row = tk.Frame(inv_card, bg=COLORS["bg_medium"], padx=14, pady=8,
-                                 highlightthickness=1, highlightbackground=COLORS["border"])
-                i_row.pack(fill="x", pady=3)
-
-                tk.Label(i_row, text="🎫", font=("Segoe UI Emoji", 12), bg=COLORS["bg_medium"]).pack(side="left", padx=(0, 8))
-                code_lbl = tk.Label(i_row, text=inv["invite_code"], font=("Consolas", 10, "bold"),
-                                    fg=COLORS["accent"], bg=COLORS["bg_medium"])
-                code_lbl.pack(side="left", padx=(0, 12))
-
-                dur_txt = f"Access Duration: {inv['duration_hours']}h • Uses: {inv['uses_count']}/{inv['max_uses']} • Valid until: {inv['expires_at'][:10]}"
-                if inv.get("notes"):
-                    dur_txt += f" ({inv['notes']})"
-                tk.Label(i_row, text=dur_txt, font=FONTS["caption"],
-                         fg=COLORS["text_secondary"], bg=COLORS["bg_medium"]).pack(side="left")
-
-                def make_copy(c=inv["invite_code"]):
-                    self.root.clipboard_clear()
-                    self.root.clipboard_append(c)
-                    messagebox.showinfo("Copied", f"Pass code '{c}' copied to clipboard!", parent=self.root)
-
-                i_act = tk.Frame(i_row, bg=COLORS["bg_medium"])
-                i_act.pack(side="right")
-                cp_btn = tk.Button(i_act, text="📋 Copy", font=FONTS["caption"],
-                                   bg=COLORS["bg_dark"], fg=COLORS["text_primary"], relief="flat", cursor="hand2",
-                                   command=make_copy)
-                cp_btn.pack(side="left", padx=(0, 6))
-
-                rv_btn = tk.Button(i_act, text="Revoke", font=FONTS["caption"],
-                                   bg=COLORS["bg_dark"], fg=COLORS["error"], relief="flat", cursor="hand2",
-                                   command=lambda iid=inv["id"]: self._revoke_temporary_pass(iid))
-                rv_btn.pack(side="left")
-
-        ai_card = self._card(p, padx=20, pady=16)
-        ai_card.pack(fill="x")
-
-        ai_hdr = tk.Frame(ai_card, bg=COLORS["bg_card"])
-        ai_hdr.pack(fill="x", pady=(0, 12))
-        tk.Label(ai_hdr, text="🤖  Distributed GPU AI Nodes on Mesh", font=FONTS["heading_sm"],
-                 fg=COLORS["text_primary"], bg=COLORS["bg_card"]).pack(side="left")
-
-        if not ai_nodes:
-            ai_empty = tk.Frame(ai_card, bg=COLORS["bg_card"], pady=16)
-            ai_empty.pack(fill="x")
-            tk.Label(ai_empty, text="No active Ollama (11434) or LM Studio (1234) servers detected on Tailnet peers.",
-                     font=FONTS["body_sm"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack()
-            tk.Label(ai_empty, text="Start Ollama or LM Studio on any connected machine to enable zero-cloud AI commit generation for your entire fleet.",
-                     font=FONTS["caption"], fg=COLORS["text_muted"], bg=COLORS["bg_card"]).pack(pady=(4, 0))
-        else:
-            for node in ai_nodes:
-                n_row = tk.Frame(ai_card, bg=COLORS["bg_medium"], padx=14, pady=10,
-                                 highlightthickness=1, highlightbackground=COLORS["border"])
-                n_row.pack(fill="x", pady=4)
-
-                tk.Label(n_row, text="⚡", font=("Segoe UI Emoji", 13),
-                         bg=COLORS["bg_medium"], fg=COLORS["warning"]).pack(side="left", padx=(0, 10))
-
-                n_info = tk.Frame(n_row, bg=COLORS["bg_medium"])
-                n_info.pack(side="left", fill="both", expand=True)
-
-                tk.Label(n_info, text=f"{node.get('host')}  [{node.get('runtime', '').upper()}]",
-                         font=FONTS["label_bold"], fg=COLORS["text_primary"], bg=COLORS["bg_medium"]).pack(anchor="w")
-
-                models_str = ", ".join(node.get("models", [])[:3]) or "Default loaded model"
-                if len(node.get("models", [])) > 3:
-                    models_str += f" (+{len(node['models']) - 3} more)"
-                tk.Label(n_info, text=f"Models: {models_str} • URL: {node.get('base_url')} • Latency: {node.get('latency_ms', 0)}ms",
-                         font=FONTS["caption"], fg=COLORS["text_secondary"], bg=COLORS["bg_medium"]).pack(anchor="w", pady=(2, 0))
-
-                use_btn = tk.Button(
-                    n_row, text="Use for AI", font=FONTS["caption_bold"],
-                    bg=COLORS["accent"], fg="white",
-                    activebackground=COLORS["accent_dark"], activeforeground="white",
-                    relief="flat", cursor="hand2", padx=10, pady=4,
-                    command=lambda u=node.get("base_url"): self._set_primary_ai_url(u)
-                )
-                use_btn.pack(side="right")
-                self._add_hover(use_btn, COLORS["accent_dark"], COLORS["accent"])
-
-    def _launch_tailnet_hub(self):
-        """Launch the local server hub in the background."""
-        import subprocess
-        bat = os.path.join(APP_DIR, "Launch_Server.bat")
-        if os.name == "nt" and os.path.exists(bat):
-            try:
-                subprocess.Popen(["cmd.exe", "/c", "start", "", bat], cwd=APP_DIR)
-                messagebox.showinfo("Tailnet Hub", "Launching CommitMaster Central Server Hub in background!", parent=self.root)
-            except Exception as e:
-                messagebox.showerror("Error", f"Could not launch server: {e}", parent=self.root)
-
-    def _set_primary_ai_url(self, base_url: str):
-        """Configure the active AI base URL in config.json to point to the selected Tailnet node."""
-        if not base_url:
-            return
-        from commitmaster.config import load_config, save_config
-        cfg = load_config()
-        if "ai" not in cfg:
-            cfg["ai"] = {}
-        cfg["ai"]["base_url"] = base_url
-        save_config(cfg)
-        messagebox.showinfo("AI Node Connected", f"CommitMaster AI base URL updated to:\n{base_url}\n\nAll commit messages will now be generated via this Tailnet node!", parent=self.root)
-
-    def _show_invite_friend_modal(self):
-        """Display network hub connection details and invite instructions for friends."""
-        from commitmaster import tailscale_service
-        hub_ip = tailscale_service.get_tailscale_ip() or "100.64.108.92"
-        magic_dns = tailscale_service.get_magic_dns_name() or "saumya-pc.tail9690b8.ts.net"
-
-        dlg = tk.Toplevel(self.root)
-        dlg.title("Invite Friends to CommitMaster Network")
-        dlg.geometry("560x440")
-        dlg.configure(bg=COLORS["bg_darkest"])
-        dlg.transient(self.root)
-        dlg.grab_set()
-
-        card = tk.Frame(dlg, bg=COLORS["bg_card"], padx=24, pady=24)
-        card.pack(fill="both", expand=True, padx=20, pady=20)
-
-        tk.Label(card, text="🛡️  Invite Friends & Connect Team Devices", font=FONTS["heading_sm"],
-                 fg=COLORS["text_primary"], bg=COLORS["bg_card"]).pack(anchor="w", pady=(0, 10))
-
-        info_txt = (
-            "Friends downloading your CommitMaster package will automatically be prompted "
-            "to install Tailscale and join your private cloud network.\n\n"
-            "To connect their device, they simply:\n"
-            "  1. Launch CommitMaster and click 'Join Team Network'.\n"
-            "  2. Confirm the Tailscale download & create their Tailscale account.\n"
-            "  3. Enter your Hub Address below and their Tailscale account email.\n\n"
-            "Once connected, their commit history, productivity stats, and activity will "
-            "synchronize directly into your central network database!"
-        )
-        tk.Label(card, text=info_txt, font=FONTS["body_sm"], fg=COLORS["text_secondary"],
-                 bg=COLORS["bg_card"], justify="left", wraplength=480).pack(anchor="w", pady=(0, 16))
-
-        box = tk.Frame(card, bg=COLORS["bg_medium"], padx=14, pady=12,
-                       highlightthickness=1, highlightbackground=COLORS["border"])
-        box.pack(fill="x", pady=(0, 16))
-
-        tk.Label(box, text="Your Central Hub Address (Share with friends):", font=FONTS["caption"],
-                 fg=COLORS["text_muted"], bg=COLORS["bg_medium"]).pack(anchor="w")
-
-        hub_display = f"http://{hub_ip}:8000"
-        addr_lbl = tk.Label(box, text=hub_display, font=("Consolas", 12, "bold"),
-                            fg=COLORS["accent"], bg=COLORS["bg_medium"])
-        addr_lbl.pack(anchor="w", pady=(4, 0))
-
-        def copy_addr():
-            self.root.clipboard_clear()
-            self.root.clipboard_append(f"{hub_ip}:8000")
-            messagebox.showinfo("Copied", f"Hub address '{hub_ip}:8000' copied to clipboard!", parent=dlg)
-
-        copy_btn = tk.Button(card, text="📋  Copy Hub Address", font=FONTS["label_bold"],
-                             bg=COLORS["bg_medium"], fg=COLORS["text_primary"],
-                             activebackground=COLORS["bg_card_hover"], relief="flat",
-                             cursor="hand2", padx=12, pady=6, command=copy_addr)
-        copy_btn.pack(side="left")
-
-        close_btn = tk.Button(card, text="Done", font=FONTS["label_bold"],
-                              bg=COLORS["accent"], fg="white", activebackground=COLORS["accent_hover"],
-                              relief="flat", cursor="hand2", padx=18, pady=6, command=dlg.destroy)
-        close_btn.pack(side="right")
-
-    def _update_network_member_status(self, member_id: int, new_status: str):
-        self._update_network_member_access(member_id, new_status)
-
-    def _update_network_member_access(self, member_id: int, new_status: str, access_type: str = "permanent", duration_hours: int = 24):
-        """Update approval and access period for a registered network node across databases."""
-        import sqlite3
-        from datetime import datetime, timedelta
-
-        expires_at = None
-        if new_status == "approved" and access_type == "temporary":
-            expires_at = (datetime.now() + timedelta(hours=duration_hours)).strftime("%Y-%m-%d %H:%M:%S")
-
-        updated = False
-        for db_file in [os.path.join(APP_DIR, "server_commitmaster.db"), os.path.join(APP_DIR, "commitmaster.db")]:
-            if os.path.exists(db_file):
-                try:
-                    s_conn = sqlite3.connect(db_file)
-                    s_conn.execute("""
-                        UPDATE network_members
-                        SET status = ?, access_type = ?, expires_at = ?, approved_by = ?
-                        WHERE id = ?
-                    """, (new_status, access_type, expires_at, os.getenv("ADMIN_EMAIL") or "administrator", member_id))
-                    s_conn.commit()
-                    s_conn.close()
-                    updated = True
-                except Exception:
-                    pass
-
-        if updated:
-            desc = f"Temporary access ({duration_hours}h)" if (new_status == "approved" and access_type == "temporary") else f"'{new_status}'"
-            messagebox.showinfo("Access Updated", f"Member access updated to {desc}.", parent=self.root)
-            self._go("fleet")
-        else:
-            messagebox.showerror("Error", "Could not locate database to update member access.", parent=self.root)
-
-    def _grant_permanent_access(self, member_id: int):
-        self._update_network_member_access(member_id, "approved", access_type="permanent")
-
-    def _grant_temporary_access_modal(self, member: dict):
-        """Modal dialog for admin to grant a temporary period of access to a node."""
-        dlg = tk.Toplevel(self.root)
-        dlg.title("Grant Temporary Access Period")
-        dlg.geometry("480x380")
-        dlg.configure(bg=COLORS["bg_darkest"])
-        dlg.transient(self.root)
-        dlg.grab_set()
-
-        card = tk.Frame(dlg, bg=COLORS["bg_card"], padx=20, pady=20)
-        card.pack(fill="both", expand=True, padx=16, pady=16)
-
-        tk.Label(card, text="⏱ Grant Temporary Access Period", font=FONTS["heading_sm"],
-                 fg=COLORS["text_primary"], bg=COLORS["bg_card"]).pack(anchor="w", pady=(0, 6))
-
-        m_name = member.get("display_name") or member.get("username") or member.get("tailscale_login", "")
-        tk.Label(card, text=f"Configure allowed network access duration for:\n{m_name} ({member.get('tailscale_login')})",
-                 font=FONTS["body_sm"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"], justify="left").pack(anchor="w", pady=(0, 16))
-
-        dur_var = tk.IntVar(value=24)
-        options = [
-            ("1 Hour (Quick Verification)", 1),
-            ("6 Hours (Working Session)", 6),
-            ("24 Hours (1 Day Access)", 24),
-            ("3 Days (72 Hours)", 72),
-            ("7 Days (1 Week Pass)", 168),
-            ("30 Days (1 Month)", 720),
-        ]
-
-        for text, val in options:
-            rb = tk.Radiobutton(
-                card, text=text, variable=dur_var, value=val,
-                font=FONTS["body_sm"], fg=COLORS["text_primary"], bg=COLORS["bg_card"],
-                selectcolor=COLORS["bg_input"], activebackground=COLORS["bg_card"],
-                activeforeground=COLORS["text_primary"], cursor="hand2"
-            )
-            rb.pack(anchor="w", pady=2)
-
-        def apply_temp():
-            selected_h = dur_var.get()
-            dlg.destroy()
-            self._update_network_member_access(member["id"], "approved", access_type="temporary", duration_hours=selected_h)
-
-        btn_row = tk.Frame(card, bg=COLORS["bg_card"])
-        btn_row.pack(fill="x", side="bottom", pady=(16, 0))
-
-        cancel_btn = tk.Button(btn_row, text="Cancel", font=FONTS["label"],
-                               bg=COLORS["bg_medium"], fg=COLORS["text_secondary"],
-                               relief="flat", cursor="hand2", padx=12, pady=6, command=dlg.destroy)
-        cancel_btn.pack(side="left")
-
-        save_btn = tk.Button(btn_row, text="✔ Grant Temporary Access", font=FONTS["label_bold"],
-                             bg=COLORS["accent"], fg="white", activebackground=COLORS["accent_hover"],
-                             relief="flat", cursor="hand2", padx=16, pady=6, command=apply_temp)
-        save_btn.pack(side="right")
-        self._add_hover(save_btn, COLORS["accent_hover"], COLORS["accent"])
-
-    def _show_create_temporary_pass_modal(self):
-        """Modal dialog to generate a temporary guest pass code."""
-        import secrets
-        dlg = tk.Toplevel(self.root)
-        dlg.title("Create Temporary Guest Pass")
-        dlg.geometry("520x460")
-        dlg.configure(bg=COLORS["bg_darkest"])
-        dlg.transient(self.root)
-        dlg.grab_set()
-
-        card = tk.Frame(dlg, bg=COLORS["bg_card"], padx=20, pady=20)
-        card.pack(fill="both", expand=True, padx=16, pady=16)
-
-        tk.Label(card, text="🎫  Create Temporary Guest Pass", font=FONTS["heading_sm"],
-                 fg=COLORS["text_primary"], bg=COLORS["bg_card"]).pack(anchor="w", pady=(0, 6))
-
-        tk.Label(card, text="Generate a secure temporary pass. Anyone who enters this pass when connecting via Tailscale will be granted access strictly for the selected period.",
-                 font=FONTS["body_sm"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"], justify="left", wraplength=460).pack(anchor="w", pady=(0, 14))
-
-        tk.Label(card, text="Pass Access Duration:", font=FONTS["label_bold"], fg=COLORS["text_primary"], bg=COLORS["bg_card"]).pack(anchor="w", pady=(0, 4))
-        dur_var = tk.IntVar(value=24)
-        options = [
-            ("1 Hour (Brief Access)", 1),
-            ("6 Hours (Working Session)", 6),
-            ("24 Hours (1 Day Access)", 24),
-            ("3 Days (72 Hours)", 72),
-            ("7 Days (1 Week)", 168),
-            ("30 Days (1 Month)", 720),
-        ]
-        opts_f = tk.Frame(card, bg=COLORS["bg_card"])
-        opts_f.pack(fill="x", pady=(0, 10))
-        for idx, (text, val) in enumerate(options):
-            rb = tk.Radiobutton(
-                opts_f, text=text, variable=dur_var, value=val,
-                font=FONTS["caption"], fg=COLORS["text_primary"], bg=COLORS["bg_card"],
-                selectcolor=COLORS["bg_input"], activebackground=COLORS["bg_card"],
-                cursor="hand2"
-            )
-            rb.grid(row=idx // 2, column=idx % 2, sticky="w", padx=6, pady=2)
-
-        tk.Label(card, text="Note / Purpose (e.g. Guest testing, Contractor pass):", font=FONTS["label_bold"], fg=COLORS["text_primary"], bg=COLORS["bg_card"]).pack(anchor="w", pady=(8, 4))
-        note_var = tk.StringVar(value="Guest Access")
-        note_entry = tk.Entry(card, textvariable=note_var, font=FONTS["body_sm"],
-                              bg=COLORS["bg_input"], fg=COLORS["text_primary"], relief="flat", highlightthickness=1, highlightbackground=COLORS["border"])
-        note_entry.pack(fill="x", ipady=4, pady=(0, 14))
-
-        def create_pass():
-            duration = dur_var.get()
-            note = note_var.get().strip() or "Guest Pass"
-            code = f"CM-PASS-{secrets.token_hex(4).upper()}"
-            from datetime import datetime, timedelta
-            exp = (datetime.now() + timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
-
-            import sqlite3
-            for db_file in [os.path.join(APP_DIR, "server_commitmaster.db"), os.path.join(APP_DIR, "commitmaster.db")]:
-                if os.path.exists(db_file):
-                    try:
-                        s_conn = sqlite3.connect(db_file)
-                        s_conn.execute("""
-                            INSERT INTO network_invites (invite_code, duration_hours, expires_at, max_uses, uses_count, status, created_by, notes)
-                            VALUES (?, ?, ?, 1, 0, 'active', ?, ?)
-                        """, (code, duration, exp, os.getenv("ADMIN_EMAIL") or "administrator", note))
-                        s_conn.commit()
-                        s_conn.close()
-                    except Exception:
-                        pass
-
-            self.root.clipboard_clear()
-            self.root.clipboard_append(code)
-            dlg.destroy()
-            messagebox.showinfo(
-                "Pass Created & Copied!",
-                f"Temporary Pass Created:\n\n{code}\n\n"
-                f"Duration: {duration} hours\n"
-                "The pass code has been copied to your clipboard!\n"
-                "Share this code with your guest to allow them to join your private network.",
-                parent=self.root
-            )
-            self._go("fleet")
-
-        btn_row = tk.Frame(card, bg=COLORS["bg_card"])
-        btn_row.pack(fill="x", side="bottom")
-
-        tk.Button(btn_row, text="Cancel", font=FONTS["label"], bg=COLORS["bg_medium"], fg=COLORS["text_secondary"],
-                  relief="flat", cursor="hand2", padx=12, pady=6, command=dlg.destroy).pack(side="left")
-
-        gen_btn = tk.Button(btn_row, text="✨ Generate & Copy Pass", font=FONTS["label_bold"],
-                            bg=COLORS["admin"], fg="white", activebackground=COLORS["admin_dark"],
-                            relief="flat", cursor="hand2", padx=16, pady=6, command=create_pass)
-        gen_btn.pack(side="right")
-        self._add_hover(gen_btn, COLORS["admin_dark"], COLORS["admin"])
-
-    def _revoke_temporary_pass(self, invite_id: int):
-        import sqlite3
-        for db_file in [os.path.join(APP_DIR, "server_commitmaster.db"), os.path.join(APP_DIR, "commitmaster.db")]:
-            if os.path.exists(db_file):
-                try:
-                    s_conn = sqlite3.connect(db_file)
-                    s_conn.execute("UPDATE network_invites SET status = 'revoked' WHERE id = ?", (invite_id,))
-                    s_conn.commit()
-                    s_conn.close()
-                except Exception:
-                    pass
-        messagebox.showinfo("Pass Revoked", "Temporary guest pass has been revoked.", parent=self.root)
-        self._go("fleet")
-
     def _page_global_settings(self):
         p = self._pad()
         self._create_page_header_panel(
@@ -5145,7 +4442,7 @@ class AdminApp:
         conn = db.get_conn()
         for key, label, default in [
             ("default_grace_seconds", "Default Grace Period (seconds)", "120"),
-            ("default_ai_url",        "Default AI Server URL", "http://localhost:1234/v1"),
+            ("default_ai_url",        "Default Model Server URL", "http://localhost:1234/v1"),
             ("max_users",             "Max Users (0 = unlimited)", "0"),
             ("app_name",              "Application Name", "CommitMaster"),
             ("default_theme",         "Default System Theme", "github_dark"),
