@@ -398,7 +398,7 @@ def repository_state(repo: str) -> Dict[str, Any]:
 
 
 def _changed_paths(repo: str, files: Sequence[str]) -> List[str]:
-    out = git_safety._run(["git", "-C", repo, "status", "--porcelain", "--"] + list(files), timeout=30)
+    out = git_safety._run(["git", "-C", repo, "-c", "core.quotepath=false", "status", "--porcelain", "--"] + list(files), timeout=30)
     changed = []
     for line in out.stdout.splitlines():
         if len(line) > 3:
@@ -560,12 +560,22 @@ def push_in_background(
         return None
 
     def poll() -> None:
-        if not op.finished:
-            tk_root.after(150, poll)
-            return
-        on_result(op)
+        try:
+            if not op.finished:
+                tk_root.after(150, poll)
+                return
+            on_result(op)
+        except Exception as exc:
+            # Widget/root may have been destroyed before the background op finished
+            if exc.__class__.__name__ in ("TclError", "RuntimeError"):
+                return
+            raise
 
-    tk_root.after(150, poll)
+    try:
+        tk_root.after(150, poll)
+    except Exception as exc:
+        if exc.__class__.__name__ not in ("TclError", "RuntimeError"):
+            raise
     return op
 
 
