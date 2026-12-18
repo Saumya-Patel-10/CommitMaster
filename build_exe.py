@@ -121,7 +121,6 @@ def build_single(target_script: str, exe_name: str, description: str, icon_file:
         "--hidden-import", "commitmaster.settings_ui",
         "--hidden-import", "commitmaster.social_auth",
         "--hidden-import", "commitmaster.startup_manager",
-        "--hidden-import", "commitmaster.tailscale_service",
         "--hidden-import", "commitmaster.tray_manager",
         "--hidden-import", "commitmaster.ui",
         "--hidden-import", "commitmaster.user_dashboard",
