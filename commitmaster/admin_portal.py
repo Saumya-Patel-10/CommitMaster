@@ -135,7 +135,7 @@ class AdminPortal:
         logo_f.pack(side="top", fill="x")
         logo_f.pack_propagate(False)
 
-        pat = get_active_customization().get("pattern", "dot_matrix")
+        pat = get_active_customization().get("pattern", "clean_solid")
         try:
             sb_banner = pattern_utils.generate_sidebar_header_banner(
                 SIZES["sidebar_width"], 72, COLORS["bg_sidebar"], COLORS["admin"], pat
@@ -212,7 +212,7 @@ class AdminPortal:
         target = self._sb_frame
 
         # Admin avatar (Pattern Covered)
-        pat = get_active_customization().get("pattern", "dot_matrix")
+        pat = get_active_customization().get("pattern", "clean_solid")
         av_card = tk.Frame(target, bg=COLORS["bg_sidebar"], highlightthickness=1, highlightbackground=COLORS["border"])
         av_card.pack(fill="x", padx=10, pady=(10, 6))
         av_bg_lbl = tk.Label(av_card, bg=COLORS["bg_sidebar"], bd=0)
@@ -309,7 +309,7 @@ class AdminPortal:
                     return
                 w = header.winfo_width()
                 if w > 10:
-                    pat = get_active_customization().get("pattern", "dot_matrix")
+                    pat = get_active_customization().get("pattern", "clean_solid")
                     banner = pattern_utils.generate_header_banner(
                         w, 58, COLORS["bg_dark"], COLORS["admin"], pat
                     )
@@ -1462,7 +1462,7 @@ class AdminPortal:
         self._global_vars = {}
         settings_fields = [
             ("default_grace_seconds", "Default Grace Period (seconds)", "120"),
-            ("default_ai_url", "Default AI Server URL", "http://localhost:1234/v1"),
+            ("default_ai_url", "Default Model Server URL", "http://localhost:1234/v1"),
             ("max_users", "Max Users (0 = unlimited)", "0"),
             ("app_name", "Application Name", "CommitMaster"),
             ("default_theme", "Default System Theme", "github_dark"),
@@ -1738,10 +1738,22 @@ class AdminPortal:
 
         def do_test():
             ok, info, msg = verify_github_token(account.get("github_token", ""))
-            if ok:
-                status_label.config(text=f"✔ Connected: {msg}", fg=COLORS["success"])
-            else:
-                status_label.config(text=f"✖ {msg}", fg=COLORS["error"])
+
+            def _apply_status():
+                try:
+                    if not status_label.winfo_exists():
+                        return
+                    if ok:
+                        status_label.config(text=f"✔ Connected: {msg}", fg=COLORS["success"])
+                    else:
+                        status_label.config(text=f"✖ {msg}", fg=COLORS["error"])
+                except tk.TclError:
+                    pass
+
+            try:
+                self.root.after(0, _apply_status)
+            except (tk.TclError, RuntimeError):
+                pass
 
         threading.Thread(target=do_test, daemon=True).start()
 
@@ -1768,11 +1780,16 @@ class AdminPortal:
             return
 
         def show_result(op):
-            success, msg = git_ops.push_result_text(op)
-            if success:
-                messagebox.showinfo("Push Succeeded", msg, parent=self.root)
-            else:
-                messagebox.showerror("Push Failed", f"Could not push {name}:\n\n{msg}", parent=self.root)
+            try:
+                if not self.root.winfo_exists():
+                    return
+                success, msg = git_ops.push_result_text(op)
+                if success:
+                    messagebox.showinfo("Push Succeeded", msg, parent=self.root)
+                else:
+                    messagebox.showerror("Push Failed", f"Could not push {name}:\n\n{msg}", parent=self.root)
+            except (tk.TclError, RuntimeError):
+                pass
 
         git_ops.push_in_background(
             self.root, repo_path,
@@ -2005,7 +2022,7 @@ class AdminPortal:
         family = self._custom_font_family.get()
         scale = self._custom_font_scale.get()
         density = self._custom_density.get()
-        pattern = getattr(self, "_custom_pattern", "dot_matrix")
+        pattern = getattr(self, "_custom_pattern", "clean_solid")
         auto_push = 1 if self._custom_auto_push.get() else 0
 
         db.update_preferences(
@@ -2039,9 +2056,9 @@ class AdminPortal:
             font_family="Segoe UI",
             font_scale="standard",
             ui_density="comfortable",
-            bg_pattern="dot_matrix",
+            bg_pattern="clean_solid",
         )
-        apply_customization("github_dark", "green", "Segoe UI", "standard", "comfortable", "dot_matrix")
+        apply_customization("github_dark", "green", "Segoe UI", "standard", "comfortable", "clean_solid")
         self._rebuild_ui("customize")
 
     # ── Helpers ───────────────────────────────────────────────────────────────
