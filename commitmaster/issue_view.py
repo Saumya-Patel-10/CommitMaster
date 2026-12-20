@@ -45,6 +45,43 @@ def _copy_to_clipboard(widget: tk.Widget, text: str, button: Optional[tk.Button]
         pass
 
 
+def save_markdown_report(parent: tk.Widget, issues_by_file: Dict[str, List[Dict[str, Any]]],
+                         repo_name: str = "", button: Optional[tk.Button] = None) -> Optional[str]:
+    """Generate the vulnerability log as Markdown and let the user save (download) it.
+
+    Nothing is written until the user picks a location. Returns the saved path, or None.
+    """
+    from tkinter import filedialog, messagebox
+    from commitmaster.file_inspector import format_issue_report_markdown, markdown_report_filename
+    report_md = format_issue_report_markdown(issues_by_file, repo_name=repo_name)
+    downloads = os.path.join(os.path.expanduser("~"), "Downloads")
+    try:
+        path = filedialog.asksaveasfilename(
+            parent=parent.winfo_toplevel(), title="Download Vulnerability Log (Markdown)",
+            defaultextension=".md", initialfile=markdown_report_filename(repo_name),
+            initialdir=downloads if os.path.isdir(downloads) else os.path.expanduser("~"),
+            filetypes=[("Markdown", "*.md"), ("All files", "*.*")])
+    except tk.TclError:
+        return None
+    if not path:
+        return None
+    try:
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(report_md)
+    except OSError as exc:
+        messagebox.showerror("Could not save report", f"The Markdown report could not be saved:\n{exc}",
+                             parent=parent.winfo_toplevel())
+        return None
+    if button is not None:
+        try:
+            old = button.cget("text")
+            button.config(text="✔ Saved")
+            button.after(1600, lambda: button.winfo_exists() and button.config(text=old))
+        except tk.TclError:
+            pass
+    return path
+
+
 def issue_to_text(issue: Dict[str, Any]) -> str:
     lines = [f"[{issue.get('severity', '').upper()}] {issue.get('title') or issue.get('message')} "
              f"- {issue.get('file', '')}:{issue.get('line', 1)}"]
@@ -233,6 +270,13 @@ def build_issues_panel(parent: tk.Widget, issues_by_file: Dict[str, List[Dict[st
                          command=lambda: _copy_vulnerability_log(copy_btn))
     copy_btn.pack(side="right", padx=(0, 8))
 
+    md_btn = tk.Button(bar, text="⬇ Download Markdown", font=("Segoe UI", 9, "bold"), fg="#ffffff",
+                       bg="#1f6feb", activebackground="#388bfd", activeforeground="#ffffff",
+                       relief="flat", bd=0, cursor="hand2", padx=10, pady=2,
+                       command=lambda: save_markdown_report(
+                           bar, issues_by_file, os.path.basename(repo_path) if repo_path else "", md_btn))
+    md_btn.pack(side="right", padx=(0, 8))
+
     def _toggle():
         if state["open"]:
             details.pack_forget()
@@ -247,6 +291,12 @@ def build_issues_panel(parent: tk.Widget, issues_by_file: Dict[str, List[Dict[st
                                      fg="#ffffff", bg="#8a3b14", relief="flat", bd=0, cursor="hand2", padx=8, pady=2,
                                      command=lambda: _copy_vulnerability_log(det_copy))
                 det_copy.pack(side="right")
+                det_md = tk.Button(det_top, text="⬇ Download Markdown", font=("Segoe UI", 8, "bold"),
+                                   fg="#ffffff", bg="#1f6feb", relief="flat", bd=0, cursor="hand2", padx=8, pady=2,
+                                   command=lambda: save_markdown_report(
+                                       det_top, issues_by_file,
+                                       os.path.basename(repo_path) if repo_path else "", det_md))
+                det_md.pack(side="right", padx=(0, 6))
 
                 for path, issues in issues_by_file.items():
                     tk.Label(details, text=f"📄 {path}", fg=pal["text"], bg=pal["bg"],

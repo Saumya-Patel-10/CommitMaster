@@ -21,18 +21,19 @@ THEMES: Dict[str, Dict[str, str]] = {
         "border_focus":  "#ff6c4c",
     },
     "github_dark": {
-        "name": "GitHub Dark (Default)",
-        "bg_darkest":    "#0d1117",
-        "bg_dark":       "#161b22",
-        "bg_medium":     "#1c2128",
-        "bg_card":       "#21262d",
-        "bg_card_hover": "#2d333b",
-        "bg_input":      "#1c2128",
-        "bg_sidebar":    "#13171e",
-        "text_primary":  "#e6edf3",
-        "text_secondary":"#8b949e",
-        "text_muted":    "#484f58",
-        "border":        "#30363d",
+        # Key kept for saved preferences; this is the calm "Graphite" default palette.
+        "name": "Graphite (Default)",
+        "bg_darkest":    "#0e1014",
+        "bg_dark":       "#13161b",
+        "bg_medium":     "#1a1e25",
+        "bg_card":       "#181b21",
+        "bg_card_hover": "#20242c",
+        "bg_input":      "#111317",
+        "bg_sidebar":    "#101216",
+        "text_primary":  "#e8eaed",
+        "text_secondary":"#a3aab6",
+        "text_muted":    "#737b88",
+        "border":        "#262a33",
         "border_focus":  "#3fb950",
     },
     "midnight": {
@@ -121,7 +122,7 @@ THEMES: Dict[str, Dict[str, str]] = {
         "bg_sidebar":    "#e5e7eb",
         "text_primary":  "#1f2328",
         "text_secondary":"#656d76",
-        "text_muted":    "#8c959f",
+        "text_muted":    "#6e7781",
         "border":        "#d0d7de",
         "border_focus":  "#0969da",
     },
@@ -206,14 +207,14 @@ FONT_SCALES = {
 
 # ── Color Palette (Active Tokens) ──────────────────────────────────────────────
 COLORS: Dict[str, str] = {
-    # Backgrounds
-    "bg_darkest":    "#0d1117",
-    "bg_dark":       "#161b22",
-    "bg_medium":     "#1c2128",
-    "bg_card":       "#21262d",
-    "bg_card_hover": "#2d333b",
-    "bg_input":      "#1c2128",
-    "bg_sidebar":    "#13171e",
+    # Backgrounds (Graphite default, see THEMES["github_dark"])
+    "bg_darkest":    "#0e1014",
+    "bg_dark":       "#13161b",
+    "bg_medium":     "#1a1e25",
+    "bg_card":       "#181b21",
+    "bg_card_hover": "#20242c",
+    "bg_input":      "#111317",
+    "bg_sidebar":    "#101216",
 
     # Accent — GitHub green default
     "accent":        "#3fb950",
@@ -226,9 +227,9 @@ COLORS: Dict[str, str] = {
     "admin_dark":    "#db6d28",
 
     # Text
-    "text_primary":  "#e6edf3",
-    "text_secondary":"#8b949e",
-    "text_muted":    "#484f58",
+    "text_primary":  "#e8eaed",
+    "text_secondary":"#a3aab6",
+    "text_muted":    "#737b88",
     "text_accent":   "#3fb950",
 
     # Status colours
@@ -239,7 +240,7 @@ COLORS: Dict[str, str] = {
     "info":          "#58a6ff",
 
     # Borders
-    "border":        "#30363d",
+    "border":        "#262a33",
     "border_focus":  "#3fb950",
 
     # Chart colours
@@ -306,7 +307,7 @@ _ACTIVE_CUSTOMIZATION = {
     "font_family": "Segoe UI",
     "font_scale": "standard",
     "ui_density": "comfortable",
-    "pattern": "dot_matrix",
+    "pattern": "clean_solid",
 }
 
 

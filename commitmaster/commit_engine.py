@@ -346,6 +346,48 @@ def current_branch(repo_path: str) -> str:
         return "unknown"
 
 
+def display_branch(repo_path: str) -> str:
+    """Human-friendly branch name (resolves unborn HEADs via symbolic-ref)."""
+    branch = current_branch(repo_path)
+    if branch and branch != "unknown":
+        return branch
+    try:
+        sym = git(repo_path, "symbolic-ref", "--quiet", "--short", "HEAD").strip()
+        if sym:
+            return sym
+    except GitError:
+        pass
+    return branch or "unknown"
+
+
+def _git_config_get(repo_path: str, key: str) -> str:
+    """Read a git config key quietly without warning logs when unset."""
+    from commitmaster import git_safety
+    try:
+        res = git_safety._run(["git", "-C", repo_path, "config", "--get", key], timeout=10)
+        return (res.stdout or "").strip() if res.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def default_remote(repo_path: str, branch: Optional[str] = None) -> str:
+    """Return configured tracking remote for branch, 'origin' if present, or first remote."""
+    b = branch or current_branch(repo_path)
+    if b and b not in ("unknown", "HEAD"):
+        configured = _git_config_get(repo_path, f"branch.{b}.remote")
+        if configured:
+            return configured
+    try:
+        remotes = [r.strip() for r in git(repo_path, "remote").splitlines() if r.strip()]
+        if "origin" in remotes:
+            return "origin"
+        if remotes:
+            return remotes[0]
+    except GitError:
+        pass
+    return "origin"
+
+
 def diff_summary(repo_path: str, max_chars: int = 8_000) -> str:
     """Full diff context for the AI — includes staged + unstaged changes."""
     try:
@@ -531,12 +573,55 @@ def configure_author_identity(repo_path: str, name: str, email: str) -> None:
         git(repo_path, "config", "user.email", email)
 
 
+def ensure_author_identity(
+    repo_path: str,
+    account: Optional[Dict] = None,
+    user: Optional[Dict] = None,
+) -> None:
+    """Ensure local/global git user.name and user.email exist before committing."""
+    acc_name = ((account or {}).get("author_name") or "").strip()
+    acc_email = ((account or {}).get("author_email") or "").strip()
+    if acc_name or acc_email:
+        try:
+            configure_author_identity(repo_path, acc_name, acc_email)
+        except Exception as exc:
+            log.warning("Could not set git author identity: %s", exc)
+    cur_name = _git_config_get(repo_path, "user.name")
+    cur_email = _git_config_get(repo_path, "user.email")
+    if not cur_name:
+        fallback_name = (
+            acc_name
+            or ((account or {}).get("github_username") or "").strip()
+            or ((user or {}).get("display_name") or "").strip()
+            or ((user or {}).get("username") or "").strip()
+            or "CommitMaster"
+        )
+        try:
+            configure_author_identity(repo_path, fallback_name, "")
+        except Exception as exc:
+            log.warning("Could not set fallback git user.name: %s", exc)
+    if not cur_email:
+        uname = (
+            ((account or {}).get("github_username") or "").strip()
+            or ((user or {}).get("username") or "").strip()
+        )
+        fallback_email = (
+            acc_email
+            or ((user or {}).get("email") or "").strip()
+            or (f"{uname}@users.noreply.github.com" if uname else "commitmaster@users.noreply.github.com")
+        )
+        try:
+            configure_author_identity(repo_path, "", fallback_email)
+        except Exception as exc:
+            log.warning("Could not set fallback git user.email: %s", exc)
+
+
 def push_repo_with_account(
     repo_path: str,
     account: Dict,
     remote: str = "origin",
     branch: Optional[str] = None,
-    timeout: int = 60,
+    timeout: int = 300,
     *,
     confirmed: bool = False,
     acknowledge_uncertain: bool = False,
@@ -552,11 +637,15 @@ def push_repo_with_account(
     token = (account.get("github_token") or "").strip()
     branch = branch or current_branch(repo_path)
     if not branch or branch == "unknown":
-        return git_safety.PushResult("failed", "Could not determine current git branch.")
+        return git_safety.PushResult("failed", "Nothing to push yet - create at least one commit before pushing.")
+    if remote == "origin" and not get_remote_url(repo_path, "origin"):
+        remote = default_remote(repo_path, branch)
     remote_url = get_remote_url(repo_path, remote) or ""
-    slug = parse_github_slug(remote_url) if remote_url else None
-    if token and not slug:
-        return git_safety.PushResult("failed", f"Remote URL '{remote_url}' is not recognized as a GitHub repository.")
+    if not remote_url:
+        return git_safety.PushResult(
+            "failed",
+            f"No git remote '{remote}' is configured for this repository. Add a remote URL first.",
+        )
     author_name = account.get("author_name", "")
     author_email = account.get("author_email", "")
     if author_name or author_email:
@@ -564,6 +653,20 @@ def push_repo_with_account(
             configure_author_identity(repo_path, author_name, author_email)
         except Exception as exc:
             log.warning("Could not set git author identity: %s", exc)
+    slug = parse_github_slug(remote_url)
+    if token and not slug:
+        # Never send a GitHub token to a non-GitHub remote; push with the remote's own credentials.
+        return push(
+            repo_path,
+            remote=remote,
+            branch=branch,
+            timeout=timeout,
+            confirmed=confirmed,
+            acknowledge_uncertain=acknowledge_uncertain,
+            cancel=cancel,
+            on_stage=on_stage,
+            on_line=on_line,
+        )
     username = (account.get("github_username") or "").strip() or "x-access-token"
     safe_url = f"https://github.com/{slug}.git" if slug else remote_url
     result = git_safety.push_authorized(
@@ -589,11 +692,21 @@ def push_repo_with_account(
 
 
 def push(repo_path: str, remote: str = "origin", branch: Optional[str] = None, *, confirmed: bool = False,
-         acknowledge_uncertain: bool = False, cancel=None, on_stage=None, on_line=None) -> "git_safety.PushResult":
+         acknowledge_uncertain: bool = False, timeout: int = 300, cancel=None, on_stage=None,
+         on_line=None) -> "git_safety.PushResult":
     """Push branch to remote. Force push is refused. Outcome is never a silent success."""
     from commitmaster import git_safety
     branch_name = branch or current_branch(repo_path)
-    remote_url = get_remote_url(repo_path, remote) or remote
+    if not branch_name or branch_name == "unknown":
+        return git_safety.PushResult("failed", "Nothing to push yet - create at least one commit before pushing.")
+    if remote == "origin" and not get_remote_url(repo_path, "origin"):
+        remote = default_remote(repo_path, branch_name)
+    remote_url = get_remote_url(repo_path, remote) or ""
+    if not remote_url:
+        return git_safety.PushResult(
+            "failed",
+            f"No git remote '{remote}' is configured for this repository. Add a remote URL first.",
+        )
     return git_safety.push_authorized(
         repo_path,
         remote,
@@ -601,6 +714,7 @@ def push(repo_path: str, remote: str = "origin", branch: Optional[str] = None, *
         confirmed=confirmed,
         remote_url=remote_url,
         acknowledge_uncertain=acknowledge_uncertain,
+        timeout=timeout,
         remote_name=remote,
         cancel=cancel,
         on_stage=on_stage,
@@ -652,6 +766,49 @@ def build_groups(
         grp = classify_file(status, path, sensitive_patterns)
         groups[grp].append(path)
     return {g: files for g, files in groups.items() if files}
+
+
+def screen_unattended_commit(
+    repo_path: str,
+    changes: List[Tuple[str, str]],
+    sensitive_patterns: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Apply the interactive commit path's secret checks to a commit nobody previews.
+
+    The interactive composer deselects sensitive-pattern files and shows the file
+    inspector's findings before committing. An unattended commit has no review step, so:
+    - files matching the configured sensitive patterns, or flagged as credential files by
+      the inspector, are excluded (never committed);
+    - any other security finding (a secret inside a file, exploit or malware signature)
+      blocks the whole commit, so the user reviews it in the normal Changes view.
+
+    Returns {"groups": {group: [paths]}, "excluded": [paths], "blocking": {path: [titles]}}.
+    The scan is fail-closed: if the inspector itself fails, every file is reported as blocking.
+    """
+    from commitmaster import file_inspector
+    if sensitive_patterns is None:
+        from commitmaster.config import load_config
+        sensitive_patterns = load_config().get("sensitive_patterns", [])
+    groups = build_groups(changes, sensitive_patterns=list(sensitive_patterns))
+    excluded: List[str] = list(groups.pop("sensitive", []))
+    candidates = [p for files in groups.values() for p in files]
+    blocking: Dict[str, List[str]] = {}
+    try:
+        issues = file_inspector.inspect_files(repo_path, candidates) if candidates else {}
+    except Exception as exc:                                    # noqa: BLE001
+        log.warning("Unattended commit blocked: inspection failed (%s)", type(exc).__name__)
+        return {"groups": {}, "excluded": excluded,
+                "blocking": {p: ["File inspection failed"] for p in candidates}}
+    for path, file_issues in (issues or {}).items():
+        for issue in file_issues:
+            if issue.get("type") == "sensitive_file":
+                if path not in excluded:
+                    excluded.append(path)
+            elif issue.get("threat_class") in ("security_breach", "virus_threat", "exploit_vector"):
+                blocking.setdefault(path, []).append(issue.get("title") or issue.get("type") or "security issue")
+    excluded_set = set(excluded)
+    kept = {g: [p for p in files if p not in excluded_set] for g, files in groups.items()}
+    return {"groups": {g: f for g, f in kept.items() if f}, "excluded": excluded, "blocking": blocking}
 
 
 def get_remote_upstream_ref(repo_path: str, branch: Optional[str] = None) -> Optional[str]:

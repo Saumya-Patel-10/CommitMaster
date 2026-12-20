@@ -29,12 +29,12 @@ class LoginWindow:
         sys_theme = db.get_system_setting("default_theme")
         sys_accent = db.get_system_setting("default_accent")
         sys_font = db.get_system_setting("default_font_family")
-        sys_pattern = db.get_system_setting("default_pattern") or "dot_matrix"
+        sys_pattern = db.get_system_setting("default_pattern") or "clean_solid"
         if sys_theme or sys_accent or sys_font or sys_pattern:
             from commitmaster.app_styles import apply_customization
             apply_customization(theme=sys_theme or None, accent=sys_accent or None, font_family=sys_font or None, pattern=sys_pattern)
 
-        self._active_pattern = sys_pattern or "dot_matrix"
+        self._active_pattern = sys_pattern or "clean_solid"
 
         self.root = tk.Tk()
         self.authenticated_user: Optional[dict] = None
@@ -50,7 +50,7 @@ class LoginWindow:
         self.root.title(title)
         
         # Expanded, spacious interface so all fields and options are visible without excessive scrolling
-        win_w, win_h = 580, 760
+        win_w, win_h = 560, 820
         self.root.configure(bg=COLORS["bg_darkest"])
         self.root.resizable(True, True)
         self.root.minsize(480, 560)
@@ -126,36 +126,7 @@ class LoginWindow:
         center_wrapper.pack(fill="both", expand=True)
 
         outer = tk.Frame(center_wrapper, bg=COLORS["bg_darkest"])
-        outer.pack(anchor="n", fill="x", padx=24, pady=16)
-
-        # ── Top Row with Tech Suite Badge & In-App Size Toggle ───────────────
-        top_bar = tk.Frame(outer, bg=COLORS["bg_darkest"])
-        top_bar.pack(fill="x", pady=(0, 6))
-
-        badge_frame = tk.Frame(top_bar, bg=COLORS["bg_card"], padx=10, pady=3,
-                               highlightthickness=1, highlightbackground=COLORS["border"])
-        badge_frame.pack(side="left")
-        suite_title = "ADMIN CONSOLE" if self.app_type == "admin" else "DEVELOPER SUITE"
-        tk.Label(badge_frame, text=f"⚡ COMMITMASTER PRO  •  {suite_title}",
-                 font=("Consolas", 8, "bold"), fg=COLORS["accent"], bg=COLORS["bg_card"]).pack()
-
-        def _toggle_expand():
-            if str(self.root.state()) == "zoomed":
-                self.root.state("normal")
-                self._expand_btn.config(text="Fullscreen")
-            else:
-                self.root.state("zoomed")
-                self._expand_btn.config(text="Restore Window")
-
-        self._expand_btn = tk.Button(
-            top_bar, text="Fullscreen", font=("Segoe UI", 8, "bold"),
-            bg=COLORS["bg_card"], fg=COLORS["text_secondary"],
-            activebackground=COLORS["bg_card_hover"], activeforeground=COLORS["accent"],
-            relief="flat", bd=0, cursor="hand2", padx=10, pady=3,
-            command=_toggle_expand
-        )
-        self._expand_btn.pack(side="right")
-        self._add_hover(self._expand_btn, COLORS["bg_card_hover"], COLORS["bg_card"])
+        outer.pack(anchor="n", fill="x", padx=32, pady=(28, 16))
 
         # ── Logo ──────────────────────────────────────────────────────────────
         self._logo_canvas = tk.Canvas(outer, width=64, height=64,
@@ -166,10 +137,12 @@ class LoginWindow:
         # ── App name & tagline ────────────────────────────────────────────────
         tk.Label(outer, text="CommitMaster", font=FONTS["heading_lg"],
                  fg=COLORS["text_primary"], bg=COLORS["bg_darkest"]).pack(pady=(4, 0))
-        self._tagline = tk.Label(outer, text="Your coding session companion",
+        tagline = ("Administrator sign-in" if self.app_type == "admin"
+                   else "Review, commit and push with confidence")
+        self._tagline = tk.Label(outer, text=tagline,
                                  font=FONTS["body_sm"], fg=COLORS["text_secondary"],
                                  bg=COLORS["bg_darkest"])
-        self._tagline.pack(pady=(2, 10))
+        self._tagline.pack(pady=(2, 18))
 
         # ── Saved Accounts quick switcher (if any accounts saved) ───────────
         self._saved_holder = tk.Frame(outer, bg=COLORS["bg_darkest"])
@@ -180,15 +153,7 @@ class LoginWindow:
         card = tk.Frame(outer, bg=COLORS["bg_card"], relief="flat", bd=0,
                         highlightthickness=1, highlightbackground=COLORS["border"])
         card.pack(fill="x", pady=(0, 16))
-        self._border_top = tk.Frame(card, height=3, bg=COLORS["accent"])
-        self._border_top.pack(fill="x")
-
-        # Patterned card accent banner
-        self._card_banner_lbl = tk.Label(card, bd=0, highlightthickness=0, bg=COLORS["bg_card"])
-        self._card_banner_lbl.pack(fill="x")
-        self._render_card_banner()
-
-        self._card_inner = tk.Frame(card, bg=COLORS["bg_card"], padx=24, pady=18)
+        self._card_inner = tk.Frame(card, bg=COLORS["bg_card"], padx=28, pady=24)
         self._card_inner.pack(fill="both")
 
         # Mode title
@@ -334,26 +299,6 @@ class LoginWindow:
         self._add_hover(self._google_btn, COLORS["bg_card_hover"], COLORS["bg_medium"])
         self._google_btn.pack(fill="x", pady=(0, 6))
 
-        self._tailscale_btn = tk.Button(
-            self._social_btns_frame, text="🛡️  Sign in with Tailscale Mesh", font=FONTS["body_sm"],
-            bg=COLORS["bg_medium"], fg=COLORS["text_primary"],
-            activebackground=COLORS["bg_card_hover"], activeforeground=COLORS["admin"],
-            relief="flat", cursor="hand2", bd=0,
-            command=self._open_tailscale_auth, padx=12, pady=7
-        )
-        self._add_hover(self._tailscale_btn, COLORS["bg_card_hover"], COLORS["bg_medium"])
-        self._tailscale_btn.pack(fill="x")
-
-        self._tailscale_setup_btn = tk.Button(
-            self._social_btns_frame, text="🌐  Join Team Network (Tailscale Setup)", font=FONTS["body_sm"],
-            bg=COLORS["bg_medium"], fg=COLORS["accent"],
-            activebackground=COLORS["bg_card_hover"], activeforeground=COLORS["accent_hover"],
-            relief="flat", cursor="hand2", bd=0,
-            command=self._open_tailscale_setup, padx=12, pady=6
-        )
-        self._add_hover(self._tailscale_setup_btn, COLORS["bg_card_hover"], COLORS["bg_medium"])
-        self._tailscale_setup_btn.pack(fill="x", pady=(6, 0))
-
         # ── Toggle login / register footer ────────────────────────────────────
         toggle_f = tk.Frame(outer, bg=COLORS["bg_darkest"])
         toggle_f.pack(pady=(4, 6))
@@ -393,7 +338,7 @@ class LoginWindow:
         if self.app_type != "admin":
             tk.Label(srv_f, text=" • ", font=FONTS["caption"], fg=COLORS["border"],
                      bg=COLORS["bg_darkest"]).pack(side="left")
-            ai_btn = tk.Label(srv_f, text="🤖 AI Setup", font=("Segoe UI", 9, "underline"),
+            ai_btn = tk.Label(srv_f, text="⚙ Commit Message Setup", font=("Segoe UI", 9, "underline"),
                               fg=COLORS["info"], bg=COLORS["bg_darkest"], cursor="hand2")
             ai_btn.pack(side="left")
             ai_btn.bind("<Button-1>", lambda e: self._open_ai_setup())
@@ -423,7 +368,6 @@ class LoginWindow:
 
     def _on_canvas_configure(self, event):
         self._canvas.itemconfig(self._canvas_window, width=event.width)
-        self._render_card_banner(width=max(320, event.width - 40))
         self._update_scrollregion()
 
     def _render_card_banner(self, width: int = 390):
@@ -433,7 +377,7 @@ class LoginWindow:
                 width=max(320, width), height=22,
                 bg_hex=COLORS["bg_card"],
                 accent_hex=COLORS["accent"],
-                pattern_name=getattr(self, "_active_pattern", "dot_matrix")
+                pattern_name=getattr(self, "_active_pattern", "clean_solid")
             )
             if hasattr(self, "_card_banner_lbl"):
                 self._card_banner_lbl.configure(image=banner_img)
@@ -590,7 +534,12 @@ class LoginWindow:
             row.pack(fill="x", pady=4)
 
             def _do_quick_login(target=acc):
-                token = target.get("token", "")
+                # Administrator accounts, and anything in the admin app, always need the
+                # password: a saved token alone must never open an admin account.
+                needs_password = (self.app_type == "admin"
+                                  or account_manager.is_privileged_account(target.get("id"))
+                                  or (target.get("role") or "") == "admin")
+                token = "" if needs_password else target.get("token", "")
                 valid = None
                 try:
                     valid = db.validate_session_token(token) if token else None
@@ -602,8 +551,10 @@ class LoginWindow:
                     self._user_entry.insert(0, target.get("username", ""))
                     self._pass_entry.delete(0, "end")
                     self._pass_entry.focus()
-                    self._err_label.config(text="Session expired. Please enter your password.",
-                                           fg=COLORS["error"])
+                    msg = ("Enter your password to continue." if needs_password
+                           else "Session expired. Please enter your password.")
+                    self._err_label.config(text=msg, fg=COLORS["text_secondary"] if needs_password
+                                           else COLORS["error"])
                     return
                 switched = account_manager.switch_account(target["id"])
                 if switched:
@@ -717,101 +668,6 @@ class LoginWindow:
         """Open Google authentication and account creation dialog."""
         from commitmaster.social_auth import GoogleAuthDialog
         GoogleAuthDialog(self.root, on_success=self._on_social_success)
-
-    def _open_tailscale_setup(self):
-        """Open the guided Tailscale setup & network onboarding wizard."""
-        from commitmaster.tailscale_setup import show_tailscale_setup
-        show_tailscale_setup(parent=self.root, on_complete=self._on_tailscale_setup_complete)
-
-    def _on_tailscale_setup_complete(self, connected: bool):
-        if connected:
-            self._err_label.config(text="Connected to team private network!", fg=COLORS["success"])
-            self.root.after(500, self._open_tailscale_auth)
-
-    def _open_tailscale_auth(self):
-        """Authenticate seamlessly via verified Tailscale Whois identity."""
-        from commitmaster import tailscale_service
-        if not tailscale_service.is_tailscale_installed():
-            if messagebox.askyesno(
-                "Tailscale Required",
-                "Tailscale is not installed on this PC.\n\n"
-                "Would you like to install Tailscale and connect to your team's private network now?"
-            ):
-                self._open_tailscale_setup()
-            else:
-                self._err_label.config(
-                    text="Tailscale is required for Mesh SSO. Click 'Join Team Network' to install.",
-                    fg=COLORS["error"]
-                )
-            return
-
-        if not tailscale_service.is_tailnet_connected():
-            if messagebox.askyesno(
-                "Tailscale Offline",
-                "Tailscale is currently offline or not signed in.\n\n"
-                "Would you like to open the network setup wizard?"
-            ):
-                self._open_tailscale_setup()
-            else:
-                self._err_label.config(
-                    text="Tailscale is offline. Please sign in to Tailscale to authenticate.",
-                    fg=COLORS["warning"]
-                )
-            return
-
-        server_url = db.get_server_url()
-        self._err_label.config(text="Verifying Tailscale identity...", fg=COLORS["text_secondary"])
-        self.root.update_idletasks()
-
-        # If connected to a central server: authenticate via server Whois endpoint
-        if server_url:
-            try:
-                import requests
-                resp = requests.post(f"{server_url.rstrip('/')}/api/auth/tailscale", timeout=5)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    user = data.get("user")
-                    tok = data.get("token")
-                    if user and tok:
-                        db.set_active_session_token(tok)
-                        account_manager.save_account(user, tok)
-                        self._on_social_success(user)
-                        return
-                else:
-                    err_msg = resp.json().get("error") if resp.headers.get("content-type") == "application/json" else resp.text
-                    self._err_label.config(text=f"Tailscale login failed: {err_msg}", fg=COLORS["error"])
-                    return
-            except Exception as e:
-                self._err_label.config(text=f"Server connection failed: {e}", fg=COLORS["error"])
-                return
-
-        # Local mode: match or auto-link user via local Tailnet profile
-        ts_user = tailscale_service.get_tailnet_user()
-        if not ts_user or not ts_user.get("LoginName"):
-            self._err_label.config(text="Could not retrieve local Tailnet profile.", fg=COLORS["error"])
-            return
-
-        login_name = ts_user["LoginName"].strip().lower()
-        matched_user = db.get_user_by_username_or_email(login_name)
-        if getattr(self, "app_type", "user") == "admin":
-            self._err_label.config(
-                text="The user app cannot complete an administrator sign-in.",
-                fg=COLORS["error"]
-            )
-            return
-        if not matched_user:
-            username = login_name.split("@")[0]
-            full_name = ts_user.get("DisplayName") or username
-            uid = db.create_user(username=username, email=login_name, full_name=full_name, password=secrets.token_hex(16), role="user")
-            matched_user = db.get_user(uid)
-
-        if matched_user:
-            tok = db.create_session_token(matched_user["id"])
-            db.set_active_session_token(tok)
-            account_manager.save_account(dict(matched_user), tok)
-            self._on_social_success(dict(matched_user))
-        else:
-            self._err_label.config(text="Could not complete Tailscale authentication.", fg=COLORS["error"])
 
     def _open_forgot_password(self):
         """Open the password reset dialog via security questions."""
@@ -1024,36 +880,6 @@ class LoginWindow:
                               activebackground=COLORS["bg_card_hover"], relief="flat", bd=0,
                               cursor="hand2", padx=12, pady=6, command=_do_local)
         local_btn.pack(side="left", padx=(0, 8))
-
-        def _do_detect_tailscale():
-            res_lbl.config(text="Probing Tailnet peers for CommitMaster Hub...", fg=COLORS["text_secondary"])
-            dlg.update_idletasks()
-            from commitmaster import tailscale_service
-            peers = tailscale_service.get_tailnet_peers()
-            found_url = None
-            for pr in peers:
-                if pr.get("online") and pr.get("ip"):
-                    info = tailscale_service.probe_tailnet_hub(pr["ip"])
-                    if info:
-                        found_url = info["url"]
-                        break
-            if not found_url and tailscale_service.get_tailscale_ip():
-                info = tailscale_service.probe_tailnet_hub(tailscale_service.get_tailscale_ip())
-                if info:
-                    found_url = info["url"]
-
-            if found_url:
-                url_ent.delete(0, "end")
-                url_ent.insert(0, found_url)
-                res_lbl.config(text=f"✔ Detected Tailnet Hub at {found_url}", fg=COLORS["success"])
-            else:
-                res_lbl.config(text="✖ No CommitMaster hub found on active Tailnet peers.", fg=COLORS["warning"])
-
-        ts_btn = tk.Button(btn_row, text="🔍 Tailnet Hub", font=FONTS["label_bold"],
-                           bg=COLORS["bg_medium"], fg=COLORS["admin"],
-                           activebackground=COLORS["bg_card_hover"], relief="flat", bd=0,
-                           cursor="hand2", padx=12, pady=6, command=_do_detect_tailscale)
-        ts_btn.pack(side="left")
 
         save_btn = tk.Button(btn_row, text="💾 Save & Connect", font=FONTS["label_bold"],
                              bg=COLORS["accent"], fg="#ffffff",

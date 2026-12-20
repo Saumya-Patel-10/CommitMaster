@@ -18,7 +18,8 @@ from commitmaster import pattern_utils
 from commitmaster import database as db
 from commitmaster import avatar_utils
 from commitmaster import commit_engine, ai_messages, ui, github_service, file_inspector, repo_analyzer
-from commitmaster import commit_composer, charts, navigation, issue_view, git_ops, view_3d_pages
+from commitmaster import commit_composer, charts, navigation, issue_view, git_ops
+from commitmaster.operation_panel import OperationPanel
 from commitmaster.config import load_config, save_config
 from commitmaster.logger import get
 from commitmaster.github_service import mask_token, verify_github_token
@@ -275,7 +276,7 @@ class UserDashboard:
             # Preview opt-in mode: user confirmation required
             if comp and hasattr(comp, "ai_status") and comp.ai_status.winfo_exists():
                 comp.ai_status.config(
-                    text="✔ AI commit messages generated! Review changes and click 'Commit & Push' when ready.",
+                    text="✔ Commit messages generated! Review changes and click 'Commit & Push' when ready.",
                     fg=COLORS["success"],
                 )
 
@@ -532,7 +533,7 @@ class UserDashboard:
         logo_f.pack(side="top", fill="x")
         logo_f.pack_propagate(False)
 
-        pat = get_active_customization().get("pattern", "dot_matrix")
+        pat = get_active_customization().get("pattern", "clean_solid")
         try:
             sb_banner = pattern_utils.generate_sidebar_header_banner(
                 SIZES["sidebar_width"], 72, COLORS["bg_sidebar"], COLORS["accent"], pat
@@ -555,13 +556,8 @@ class UserDashboard:
                      fg=COLORS["accent"], bg=COLORS["bg_sidebar"]).pack(
                 side="left", padx=14, pady=20)
 
-        pro_chip = tk.Frame(logo_f, bg=COLORS["bg_medium"], highlightthickness=1,
-                            highlightbackground=COLORS["accent"], padx=6, pady=2)
-        pro_chip.pack(side="right", padx=(0, 12), pady=20)
-        tk.Label(pro_chip, text="PRO", font=("Segoe UI", 8, "bold"),
-                 fg=COLORS["accent"], bg=COLORS["bg_medium"]).pack()
 
-        tk.Frame(sb, height=2, bg=COLORS["accent"]).pack(side="top", fill="x")
+        tk.Frame(sb, height=1, bg=COLORS["border"]).pack(side="top", fill="x")
 
         # 2. Pinned Bottom Footer (Switch Account & Sign Out)
         footer_f = tk.Frame(sb, bg=COLORS["bg_sidebar"])
@@ -613,7 +609,7 @@ class UserDashboard:
         target = self._sb_frame
 
         # Avatar & Profile Card (Pattern Covered)
-        pat = get_active_customization().get("pattern", "dot_matrix")
+        pat = get_active_customization().get("pattern", "clean_solid")
         av_card = tk.Frame(target, bg=COLORS["bg_sidebar"], highlightthickness=1, highlightbackground=COLORS["border"])
         av_card.pack(fill="x", padx=10, pady=(10, 6))
         av_bg_lbl = tk.Label(av_card, bg=COLORS["bg_sidebar"], bd=0)
@@ -645,19 +641,13 @@ class UserDashboard:
         # Nav items
         nav_items = [
             ("📊", "Overview",        "overview"),
-            ("✨", "3D Specialist Hub", "3d_hub"),
             ("📈", "Analytics & Graphs", "analytics"),
             ("💻", "Git Desktop",     "git_desktop"),
-            ("🌌", "3D Git Galaxy",   "3d_galaxy"),
-            ("🏛️", "3D Architecture", "3d_architecture"),
-            ("🛡️", "3D Security Map", "3d_security"),
-            ("🤖", "3D AI Agents",    "3d_agents"),
-            ("🔀", "3D Merge Sim",    "3d_merge"),
             ("📁", "Watched Repos",   "watched_repos"),
             ("📝", "My Commits",      "commits"),
             ("🐙", "GitHub Accounts", "github_accounts"),
             ("🎨", "Customize",       "customize"),
-            ("⚙️",  "Settings",       "settings"),
+            ("🔧", "Settings",       "settings"),
             ("👤", "My Profile",      "profile"),
         ]
 
@@ -732,14 +722,8 @@ class UserDashboard:
         self._gd_composer = None
         pages = {
             "overview":        self._page_overview,
-            "3d_hub":          lambda: view_3d_pages.render_3d_hub_page(self),
             "analytics":       self._page_analytics,
             "git_desktop":     self._page_git_desktop,
-            "3d_galaxy":       lambda: view_3d_pages.render_3d_galaxy_page(self),
-            "3d_architecture": lambda: view_3d_pages.render_3d_architecture_page(self),
-            "3d_security":     lambda: view_3d_pages.render_3d_security_page(self),
-            "3d_agents":       lambda: view_3d_pages.render_3d_agents_page(self),
-            "3d_merge":        lambda: view_3d_pages.render_3d_merge_page(self),
             "watched_repos":   self._page_watched_repos,
             "commits":         self._page_commits,
             "github_accounts": self._page_github_accounts,
@@ -765,13 +749,13 @@ class UserDashboard:
         def _update_bg(e=None):
             w = hdr_panel.winfo_width()
             if w > 20:
-                pat = get_active_customization().get("pattern", "dot_matrix")
+                pat = get_active_customization().get("pattern", "clean_solid")
                 banner = pattern_utils.generate_panel_banner(w, 80, COLORS["bg_card"], COLORS["accent"], pat)
                 bg_lbl.config(image=banner)
                 bg_lbl._photo = banner
 
         hdr_panel.bind("<Configure>", _update_bg)
-        tk.Frame(hdr_panel, height=2, bg=COLORS["accent"]).pack(fill="x")
+        tk.Frame(hdr_panel, height=1, bg=COLORS["border"]).pack(fill="x")
 
         inner = tk.Frame(hdr_panel, bg=COLORS["bg_card"], padx=20, pady=14)
         inner.pack(fill="both")
@@ -807,7 +791,7 @@ class UserDashboard:
         def _update_hdr_bg(e=None):
             w = header.winfo_width()
             if w > 10:
-                pat = get_active_customization().get("pattern", "dot_matrix")
+                pat = get_active_customization().get("pattern", "clean_solid")
                 banner = pattern_utils.generate_header_banner(
                     w, 58, COLORS["bg_dark"], COLORS["accent"], pat
                 )
@@ -817,31 +801,15 @@ class UserDashboard:
         header.bind("<Configure>", _update_hdr_bg)
 
         # Bottom glowing accent line
-        tk.Frame(self._main, height=2, bg=COLORS["accent"]).pack(fill="x")
+        tk.Frame(self._main, height=1, bg=COLORS["border"]).pack(fill="x")
 
         self._header_title = tk.Label(header, text="Overview",
                                       font=FONTS["heading_md"],
                                       fg=COLORS["text_primary"], bg=COLORS["bg_dark"])
         self._header_title.pack(side="left", padx=(12, 16), pady=12)
 
-        # Right side: live status pill & switch account
-        status_pill = tk.Frame(header, bg=COLORS["bg_card"], highlightthickness=1,
-                               highlightbackground=COLORS["border"], padx=8, pady=3)
-        status_pill.pack(side="right", padx=(4, 16), pady=12)
-        tk.Label(status_pill, text="●", font=("Segoe UI", 8),
-                 fg=COLORS["accent"], bg=COLORS["bg_card"]).pack(side="left", padx=(0, 4))
-        tk.Label(status_pill, text="Git Ready", font=FONTS["caption"],
-                 fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack(side="left")
-
-        hdr_switch_btn = tk.Button(
-            header, text="👥 Switch Account", font=FONTS["caption"],
-            bg=COLORS["bg_card"], fg=COLORS["text_primary"],
-            activebackground=COLORS["bg_card_hover"], activeforeground=COLORS["accent"],
-            relief="flat", bd=0, cursor="hand2", padx=10, pady=4,
-            command=self._open_account_switcher
-        )
-        hdr_switch_btn.pack(side="right", padx=6, pady=12)
-        self._add_hover(hdr_switch_btn, COLORS["bg_card_hover"], COLORS["bg_card"])
+        # The sidebar footer already offers Switch Account and Sign Out, so the header
+        # stays a plain title bar.
 
     def _set_header(self, title: str):
         self._header_title.config(text=title)
@@ -890,9 +858,6 @@ class UserDashboard:
         card = self._card(parent)
         card.pack(side="left", fill="both", expand=True, padx=6, pady=6)
 
-        # Top 3px accent color stripe
-        tk.Frame(card, height=3, bg=color).pack(fill="x")
-
         inner = tk.Frame(card, bg=COLORS["bg_card"], padx=16, pady=14)
         inner.pack(fill="both", expand=True)
 
@@ -900,24 +865,23 @@ class UserDashboard:
         top_row.pack(fill="x", pady=(0, 6))
 
         # Icon medallion / badge
-        icon_box = tk.Frame(top_row, bg=COLORS["bg_medium"], highlightthickness=1,
-                            highlightbackground=color, padx=6, pady=3)
+        icon_box = tk.Frame(top_row, bg=COLORS["bg_card"], padx=0, pady=0)
         icon_box.pack(side="left")
-        tk.Label(icon_box, text=icon, font=("Segoe UI Emoji", 12),
-                 fg=color, bg=COLORS["bg_medium"]).pack()
+        tk.Label(icon_box, text=icon, font=("Segoe UI Emoji", 11),
+                 fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack()
 
         # Mini live / click pill
         pill = tk.Frame(top_row, bg=COLORS["bg_card"])
         pill.pack(side="right")
-        pill_txt = "● VIEW" if command else "● LIVE"
-        pill_lbl = tk.Label(pill, text=pill_txt, font=("Segoe UI", 8, "bold"),
-                            fg=color, bg=COLORS["bg_card"])
+        pill_txt = "View  ›" if command else ""
+        pill_lbl = tk.Label(pill, text=pill_txt, font=FONTS["caption"],
+                            fg=COLORS["text_muted"], bg=COLORS["bg_card"])
         pill_lbl.pack()
 
         val_lbl = tk.Label(inner, text=value, font=FONTS["heading_lg"],
                  fg=COLORS["text_primary"], bg=COLORS["bg_card"])
         val_lbl.pack(anchor="w", pady=(0, 2))
-        sub_lbl = tk.Label(inner, text=title.upper(), font=FONTS["caption"],
+        sub_lbl = tk.Label(inner, text=title, font=FONTS["caption"],
                  fg=COLORS["text_secondary"], bg=COLORS["bg_card"])
         sub_lbl.pack(anchor="w")
 
@@ -927,7 +891,7 @@ class UserDashboard:
                 w.config(cursor="hand2")
                 w.bind("<Button-1>", lambda e: command())
             def _enter(e):
-                card.config(highlightbackground=color)
+                card.config(highlightbackground=COLORS["text_muted"])
                 for w in (inner, top_row, pill, pill_lbl, val_lbl, sub_lbl):
                     try:
                         w.config(bg=COLORS["bg_card_hover"])
@@ -965,7 +929,7 @@ class UserDashboard:
         def _update_hero_bg(e=None):
             w = hero_card.winfo_width()
             if w > 20:
-                pat = get_active_customization().get("pattern", "dot_matrix")
+                pat = get_active_customization().get("pattern", "clean_solid")
                 banner = pattern_utils.generate_hero_card_banner(
                     w, 105, COLORS["bg_card"], COLORS["accent"], pat
                 )
@@ -973,7 +937,7 @@ class UserDashboard:
                 hero_bg_lbl._photo = banner
 
         hero_card.bind("<Configure>", _update_hero_bg)
-        tk.Frame(hero_card, height=2, bg=COLORS["accent"]).pack(fill="x")
+        tk.Frame(hero_card, height=1, bg=COLORS["border"]).pack(fill="x")
 
         hero_inner = tk.Frame(hero_card, bg=COLORS["bg_card"], padx=22, pady=16)
         hero_inner.pack(fill="both")
@@ -981,92 +945,37 @@ class UserDashboard:
         top_info = tk.Frame(hero_inner, bg=COLORS["bg_card"])
         top_info.pack(fill="x", pady=(0, 6))
 
-        tk.Label(top_info, text=f"Welcome back, {name}! 👋",
+        tk.Label(top_info, text=f"Welcome back, {name}",
                  font=FONTS["heading_lg"], fg=COLORS["text_primary"],
                  bg=COLORS["bg_card"]).pack(side="left")
 
-        hero_badge = tk.Frame(top_info, bg=COLORS["bg_medium"], highlightthickness=1,
-                              highlightbackground=COLORS["accent"], padx=8, pady=3)
-        hero_badge.pack(side="right")
-        tk.Label(hero_badge, text="⚡ GIT ACTIVE", font=("Segoe UI", 8, "bold"),
-                 fg=COLORS["accent"], bg=COLORS["bg_medium"]).pack()
 
-        tk.Label(hero_inner, text="Intelligent session companion, automated Git commits, and real-time developer metrics.",
+        tk.Label(hero_inner, text="Review your changes, write the commit message and push when you are ready.",
                  font=FONTS["body_sm"], fg=COLORS["text_secondary"],
                  bg=COLORS["bg_card"]).pack(anchor="w", pady=(0, 10))
 
         actions_bar = tk.Frame(hero_inner, bg=COLORS["bg_card"])
         actions_bar.pack(anchor="w")
 
-        btn1 = tk.Button(actions_bar, text="🚀 Review & Commit", font=FONTS["caption"],
+        btn1 = tk.Button(actions_bar, text="Review & commit", font=FONTS["caption"],
                          bg=COLORS["accent"], fg="#ffffff", activebackground=COLORS["accent_hover"],
                          relief="flat", bd=0, cursor="hand2", padx=12, pady=5,
                          command=lambda: self._go("git_desktop"))
         btn1.pack(side="left", padx=(0, 8))
 
-        btn2 = tk.Button(actions_bar, text="📁 Watched Repos", font=FONTS["caption"],
+        btn2 = tk.Button(actions_bar, text="Watched repositories", font=FONTS["caption"],
                          bg=COLORS["bg_medium"], fg=COLORS["text_primary"],
                          activebackground=COLORS["bg_card_hover"],
                          relief="flat", bd=0, cursor="hand2", padx=12, pady=5,
                          command=lambda: self._go("watched_repos"))
         btn2.pack(side="left", padx=(0, 8))
 
-        btn_galaxy = tk.Button(actions_bar, text="🌌 3D Commit Galaxy", font=FONTS["caption"],
-                               bg=COLORS["bg_medium"], fg=COLORS["accent"],
-                               activebackground=COLORS["bg_card_hover"],
-                               relief="flat", bd=0, cursor="hand2", padx=12, pady=5,
-                               command=lambda: self._go("3d_galaxy"))
-        btn_galaxy.pack(side="left", padx=(0, 8))
-
-        btn_arch = tk.Button(actions_bar, text="🏛️ 3D Architecture", font=FONTS["caption"],
-                             bg=COLORS["bg_medium"], fg=COLORS["accent"],
-                             activebackground=COLORS["bg_card_hover"],
-                             relief="flat", bd=0, cursor="hand2", padx=12, pady=5,
-                             command=lambda: self._go("3d_architecture"))
-        btn_arch.pack(side="left", padx=(0, 8))
-
-        btn_sec = tk.Button(actions_bar, text="🛡️ 3D Security", font=FONTS["caption"],
-                            bg=COLORS["bg_medium"], fg=COLORS["danger"],
-                            activebackground=COLORS["bg_card_hover"],
-                            relief="flat", bd=0, cursor="hand2", padx=12, pady=5,
-                            command=lambda: self._go("3d_security"))
-        btn_sec.pack(side="left", padx=(0, 8))
-
-        btn3 = tk.Button(actions_bar, text="🎨 Patterns", font=FONTS["caption"],
+        btn3 = tk.Button(actions_bar, text="Customize", font=FONTS["caption"],
                          bg=COLORS["bg_medium"], fg=COLORS["text_secondary"],
                          activebackground=COLORS["bg_card_hover"],
                          relief="flat", bd=0, cursor="hand2", padx=12, pady=5,
                          command=lambda: self._go("customize"))
         btn3.pack(side="left")
-
-        # 3D Interactive Features Hub Card
-        self._section_title(p, "3D INTERACTIVE VISUALIZATIONS", (14, 8))
-        hub3d_card = self._card(p)
-        hub3d_card.pack(fill="x", pady=(0, 16))
-        tk.Frame(hub3d_card, height=3, bg=COLORS["accent"]).pack(fill="x")
-        hub_inner = tk.Frame(hub3d_card, bg=COLORS["bg_card"], padx=18, pady=14)
-        hub_inner.pack(fill="both")
-
-        tk.Label(hub_inner, text="🌌 CommitMaster 3D Interactive Hub", font=FONTS["heading_sm"],
-                 fg=COLORS["text_primary"], bg=COLORS["bg_card"]).pack(anchor="w")
-        tk.Label(hub_inner, text="Hardware-accelerated 3D WebGL visualizations of Git history, codebase architecture, security risk heatmaps, and AI agent workflows.",
-                 font=FONTS["caption"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack(anchor="w", pady=(2, 10))
-
-        hub_btn_row = tk.Frame(hub_inner, bg=COLORS["bg_card"])
-        hub_btn_row.pack(fill="x")
-
-        def _make_hub_btn(parent, icon, text, key, color):
-            b = tk.Button(parent, text=f"{icon} {text}", font=FONTS["caption"],
-                          bg=COLORS["bg_medium"], fg=color, activebackground=COLORS["bg_card_hover"],
-                          relief="flat", bd=0, cursor="hand2", padx=12, pady=6,
-                          command=lambda: self._go(key))
-            b.pack(side="left", padx=(0, 8), pady=2)
-
-        _make_hub_btn(hub_btn_row, "🌌", "Commit Galaxy", "3d_galaxy", COLORS["accent"])
-        _make_hub_btn(hub_btn_row, "🏛️", "Architecture", "3d_architecture", COLORS["accent"])
-        _make_hub_btn(hub_btn_row, "🛡️", "Security Risk Map", "3d_security", COLORS["danger"])
-        _make_hub_btn(hub_btn_row, "🤖", "AI Multi-Agent", "3d_agents", COLORS["info"])
-        _make_hub_btn(hub_btn_row, "🔀", "Merge Simulator", "3d_merge", COLORS["warning"])
 
         # Stats row
         activity = db.get_activity_log(self.user["id"], limit=1000)
@@ -1103,7 +1012,7 @@ class UserDashboard:
         self._build_repo_scanner_card(pad)
 
         # Usage chart
-        self._section_title(pad, "YOUR ACTIVITY — LAST 30 DAYS", (16, 8))
+        self._section_title(pad, "Your activity, last 30 days", (16, 8))
         charts.user_activity_chart(pad, self.user["id"], days=30, height=210).pack(fill="x", pady=(0, 6))
 
         tk.Button(
@@ -1134,8 +1043,8 @@ class UserDashboard:
         hdr_row.pack(fill="x", pady=(0, 4))
 
         tk.Label(
-            hdr_row, text="⚡ Local Repository Scanner & AI Push Preview",
-            font=FONTS["heading_sm"], fg=COLORS["accent"], bg=COLORS["bg_card"]
+            hdr_row, text="Local changes",
+            font=FONTS["heading_sm"], fg=COLORS["text_primary"], bg=COLORS["bg_card"]
         ).pack(side="left")
 
         ai_url = cfg.get("ai", {}).get("base_url", "http://localhost:1234/v1")
@@ -1169,12 +1078,15 @@ class UserDashboard:
                                 )
                         except tk.TclError:
                             pass
-                    self.root.after(0, _update)
+                    try:
+                        self.root.after(0, _update)
+                    except (tk.TclError, RuntimeError):
+                        pass
             threading.Thread(target=_async_detect, daemon=True).start()
 
         tk.Label(
             card,
-            text="Scan your local repository for uncommitted files, inspect AI-generated commit comments, edit them as you see fit, and approve to push to GitHub.",
+            text="Find uncommitted files, review the suggested commit message, edit it, then approve the push.",
             font=FONTS["body_sm"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]
         ).pack(anchor="w", pady=(0, 12))
 
@@ -1253,7 +1165,7 @@ class UserDashboard:
         self._add_hover(add_btn, COLORS["bg_card_hover"], COLORS["bg_medium"])
 
         scan_btn = tk.Button(
-            sel_bar, text="⚡ Scan for Changes Now", font=FONTS["label_bold"],
+            sel_bar, text="Scan for changes", font=FONTS["label_bold"],
             fg="white", bg=COLORS["accent"],
             activebackground=COLORS["accent_hover"], activeforeground="white",
             relief="flat", bd=0, cursor="hand2", padx=12, pady=4,
@@ -1292,12 +1204,12 @@ class UserDashboard:
             if not repo or not os.path.isdir(repo):
                 empty_box = tk.Frame(content_container, bg=COLORS["bg_medium"], padx=16, pady=20)
                 empty_box.pack(fill="x")
-                tk.Label(empty_box, text="📂 No Local Repository Selected",
+                tk.Label(empty_box, text="No repository selected",
                          font=FONTS["label_bold"], fg=COLORS["text_primary"], bg=COLORS["bg_medium"]).pack(anchor="w")
                 tk.Label(empty_box,
                          text="Click '＋ Add Local Repo' above to choose a Git repository folder on your PC.",
                          font=FONTS["body_sm"], fg=COLORS["text_secondary"], bg=COLORS["bg_medium"]).pack(anchor="w", pady=(4, 10))
-                tk.Button(empty_box, text="📁 Choose Local Repository Folder", font=FONTS["label_bold"],
+                tk.Button(empty_box, text="Choose a repository folder", font=FONTS["label_bold"],
                           fg="white", bg=COLORS["accent"], relief="flat", bd=0, padx=14, pady=6,
                           command=add_local_folder).pack(anchor="w")
                 branch_lbl.config(text="")
@@ -1348,7 +1260,7 @@ class UserDashboard:
                                  font=FONTS["label_bold"], fg=COLORS["success"], bg=COLORS["bg_card"]).pack(anchor="w")
                         tk.Label(clean_f,
                                  text="No uncommitted changes detected. All files are up to date and clean.\n"
-                                      "Make edits to any file in your project, then click '⚡ Scan for Changes Now' to generate comments and push.",
+                                      "Make edits to any file in your project, then click 'Scan for changes' to generate comments and push.",
                                  font=FONTS["body_sm"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack(anchor="w", pady=(4, 8))
                         btn_row = tk.Frame(clean_f, bg=COLORS["bg_card"])
                         btn_row.pack(anchor="w")
@@ -1358,6 +1270,20 @@ class UserDashboard:
                         tk.Button(btn_row, text="🖥️ Open in Git Desktop", font=FONTS["caption"],
                                   fg=COLORS["accent"], bg=COLORS["bg_medium"], relief="flat", bd=0, padx=10, pady=4,
                                   command=lambda: self._nav_to("git_desktop")).pack(side="left")
+                        op = git_ops.active_operation(repo) or (
+                            getattr(self, "_gd_last_op", None)
+                            if getattr(getattr(self, "_gd_last_op", None), "repo", None) == repo
+                            else None
+                        )
+                        if op is not None:
+                            def _dismiss_op():
+                                self._gd_last_op = None
+                                try:
+                                    if content_container.winfo_exists():
+                                        render_scanner_content()
+                                except tk.TclError:
+                                    pass
+                            OperationPanel(content_container, op, on_dismiss=_dismiss_op).pack(fill="x", pady=(8, 0))
                         return
 
                     # ── Uncommitted Changes Display ───────────────────────────────────
@@ -2672,7 +2598,7 @@ class UserDashboard:
         # ── AI settings card ──────────────────────────────────────────────────
         card2 = self._card(pad, padx=20, pady=16)
         card2.pack(fill="x", pady=(0, 12))
-        tk.Label(card2, text="AI Providers & API Keys", font=FONTS["heading_sm"],
+        tk.Label(card2, text="Commit Message Providers & API Keys", font=FONTS["heading_sm"],
                  fg=COLORS["text_primary"], bg=COLORS["bg_card"]).pack(anchor="w")
         tk.Label(card2, text="Connect OpenAI, Claude, Google Gemini, or local models for commit generation.",
                  font=FONTS["caption"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack(anchor="w", pady=(2, 8))
@@ -2781,7 +2707,7 @@ class UserDashboard:
             color = COLORS["success"] if ok else COLORS["error"]
             self._ai_test_lbl.config(text=("✔ " if ok else "✖ ") + msg.split("\n")[0], fg=color)
 
-        tk.Button(test_f, text="🔌 Test AI Connection", font=FONTS["label"],
+        tk.Button(test_f, text="🔌 Test Connection", font=FONTS["label"],
                   fg=COLORS["text_primary"], bg=COLORS["bg_medium"],
                   activebackground=COLORS["bg_card_hover"], activeforeground=COLORS["text_primary"],
                   relief="flat", bd=0, cursor="hand2", padx=10, pady=4, command=_test_ai).pack(side="left")
@@ -3544,10 +3470,22 @@ class UserDashboard:
 
         def do_test():
             ok, info, msg = verify_github_token(account.get("github_token", ""))
-            if ok:
-                status_label.config(text=f"✔ Connected: {msg}", fg=COLORS["success"])
-            else:
-                status_label.config(text=f"✖ {msg}", fg=COLORS["error"])
+
+            def _apply_status():
+                try:
+                    if not status_label.winfo_exists():
+                        return
+                    if ok:
+                        status_label.config(text=f"✔ Connected: {msg}", fg=COLORS["success"])
+                    else:
+                        status_label.config(text=f"✖ {msg}", fg=COLORS["error"])
+                except tk.TclError:
+                    pass
+
+            try:
+                self.root.after(0, _apply_status)
+            except (tk.TclError, RuntimeError):
+                pass
 
         threading.Thread(target=do_test, daemon=True).start()
 
@@ -3574,11 +3512,16 @@ class UserDashboard:
             return
 
         def show_result(op):
-            success, msg = git_ops.push_result_text(op)
-            if success:
-                messagebox.showinfo("Push Succeeded", msg, parent=self.root)
-            else:
-                messagebox.showerror("Push Failed", f"Could not push {name}:\n\n{msg}", parent=self.root)
+            try:
+                if not self.root.winfo_exists():
+                    return
+                success, msg = git_ops.push_result_text(op)
+                if success:
+                    messagebox.showinfo("Push Succeeded", msg, parent=self.root)
+                else:
+                    messagebox.showerror("Push Failed", f"Could not push {name}:\n\n{msg}", parent=self.root)
+            except (tk.TclError, RuntimeError):
+                pass
 
         git_ops.push_in_background(
             self.root, repo_path,
@@ -3704,7 +3647,7 @@ class UserDashboard:
         if provider in ("bionic", "ollama") and not ai_active:
             def _async_detect_gd():
                 m = ai_messages.detect_model(cfg, force=False)
-                local_lbl = "Ollama" if provider == "ollama" else "Local AI"
+                local_lbl = "Ollama" if provider == "ollama" else "Local model"
                 if m:
                     def _update():
                         try:
@@ -3712,7 +3655,10 @@ class UserDashboard:
                                 ai_lbl.config(text=f"⚡ {local_lbl}: {m}", fg=COLORS["accent"])
                         except tk.TclError:
                             pass
-                    self.root.after(0, _update)
+                    try:
+                        self.root.after(0, _update)
+                    except (tk.TclError, RuntimeError):
+                        pass
                 else:
                     def _update_offline():
                         try:
@@ -3720,7 +3666,10 @@ class UserDashboard:
                                 ai_lbl.config(text=f"⚡ {local_lbl}: Offline", fg=COLORS["text_muted"])
                         except tk.TclError:
                             pass
-                    self.root.after(0, _update_offline)
+                    try:
+                        self.root.after(0, _update_offline)
+                    except (tk.TclError, RuntimeError):
+                        pass
             threading.Thread(target=_async_detect_gd, daemon=True).start()
 
         # Quick log file toggle
@@ -3749,7 +3698,7 @@ class UserDashboard:
             tk.Label(no_repo_box,
                      text="Link a GitHub repository under 'Watched Repos' or add a local folder to start using Git Desktop.",
                      font=FONTS["body_md"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack(anchor="w", pady=(6, 16))
-            tk.Button(no_repo_box, text="📁 Choose Local Repository Folder", font=FONTS["label_bold"],
+            tk.Button(no_repo_box, text="Choose a repository folder", font=FONTS["label_bold"],
                       fg="white", bg=COLORS["accent"], relief="flat", bd=0, padx=16, pady=8,
                       command=self._gd_add_local_repo).pack(anchor="w")
             return
@@ -3986,12 +3935,17 @@ class UserDashboard:
         repo_to_push = self._gd_selected_repo
 
         def done(op):
-            ok, msg = git_ops.push_result_text(op)
-            if ok:
-                messagebox.showinfo("Push Succeeded", msg, parent=self.root)
-                self._nav_to("git_desktop")
-            else:
-                messagebox.showerror("Push Failed", f"Could not push to GitHub:\n\n{msg}", parent=self.root)
+            try:
+                if not self.root.winfo_exists():
+                    return
+                ok, msg = git_ops.push_result_text(op)
+                if ok:
+                    messagebox.showinfo("Push Succeeded", msg, parent=self.root)
+                    self._nav_to("git_desktop")
+                else:
+                    messagebox.showerror("Push Failed", f"Could not push to GitHub:\n\n{msg}", parent=self.root)
+            except (tk.TclError, RuntimeError):
+                pass
 
         git_ops.push_in_background(
             self.root, repo_to_push,
@@ -4010,7 +3964,7 @@ class UserDashboard:
         tk.Label(pad, text="Watched GitHub Repositories", font=FONTS["heading_lg"],
                  fg=COLORS["text_primary"], bg=COLORS["bg_dark"]).pack(anchor="w")
         tk.Label(pad,
-                 text="Select which repositories to actively keep an eye on. CommitMaster monitors watched repositories for changes and assists with local AI comments before asking to push.",
+                 text="Select which repositories to actively keep an eye on. CommitMaster monitors watched repositories for changes and drafts commit messages before asking to push.",
                  font=FONTS["body_sm"], fg=COLORS["text_secondary"], bg=COLORS["bg_dark"], wraplength=700).pack(anchor="w", pady=(2, 14))
 
         watched_all = db.get_watched_repos(self.user["id"])
@@ -4054,7 +4008,7 @@ class UserDashboard:
         self._add_hover(list_btn, COLORS["bg_card_hover"], COLORS["bg_card_hover"] if cur_tab == "list" else COLORS["bg_card"])
 
         status_btn = tk.Button(
-            sub_tab_bar, text="📊 Repository Status, Logs & AI Recommendations",
+            sub_tab_bar, text="📊 Repository Status, Logs & Recommendations",
             font=FONTS["label_bold"],
             fg=COLORS["accent"] if cur_tab == "status" else COLORS["text_secondary"],
             bg=COLORS["bg_card_hover"] if cur_tab == "status" else COLORS["bg_card"],
@@ -4289,7 +4243,7 @@ class UserDashboard:
 
         # Status & AI Recommendations button (Feature 2)
         status_btn = tk.Button(
-            right_ctrl, text="📊 Status & AI Insights", font=FONTS["caption"],
+            right_ctrl, text="📊 Status & Insights", font=FONTS["caption"],
             fg="white", bg=COLORS["accent"], relief="flat", bd=0, cursor="hand2",
             padx=10, pady=5,
             command=lambda p=lp, rname=repo["repo_name"]: self._wr_switch_sub_tab("status", p or rname)
@@ -4457,7 +4411,23 @@ class UserDashboard:
                     )
 
                 cfg = load_config()
-                groups = commit_engine.build_groups(uncommitted, sensitive_patterns=[])
+                # Same secret checks as the interactive commit path: sensitive files are
+                # excluded, and any secret found in a file blocks the unattended commit.
+                screen = commit_engine.screen_unattended_commit(
+                    repo_path, uncommitted, cfg.get("sensitive_patterns", []))
+                if screen["blocking"]:
+                    listing = "\n".join(f"• {p}: {', '.join(t)}" for p, t in list(screen["blocking"].items())[:10])
+                    raise commit_engine.GitError(
+                        "Auto-commit stopped before committing anything, because these files may "
+                        f"contain secrets or unsafe code:\n{listing}\n\n"
+                        "Open the Changes view to review them. Nothing was committed or pushed."
+                    )
+                groups = screen["groups"]
+                if not groups:
+                    raise commit_engine.GitError(
+                        "Nothing safe to auto-commit: every pending file matched a sensitive-file "
+                        "rule. Nothing was committed or pushed.")
+                commit_engine.ensure_author_identity(repo_path, acc, self.user)
                 msgs = ai_messages.generate_messages(cfg, repo_path, groups)
                 summary_line = ""
                 for grp, f_list in groups.items():
@@ -4467,38 +4437,62 @@ class UserDashboard:
                     summary_line = commit_engine.stage_and_commit(repo_path, f_list, m, confirmed=True)
                     db.log_commit(self.user["id"], repo_path, m, len(f_list), summary_line.split()[0] if summary_line else "")
 
-                push_ok, push_msg = False, ""
                 if acc:
-                    push_ok, push_msg = commit_engine.push_repo_with_account(repo_path, acc, confirmed=True)
+                    push_res = commit_engine.push_repo_with_account(repo_path, acc, confirmed=True)
                 else:
-                    push_ok, push_msg = commit_engine.push(repo_path, confirmed=True)
+                    push_res = commit_engine.push(repo_path, confirmed=True)
+                push_ok = getattr(push_res, "outcome", None) in ("success", "no_remote_update")
+                push_msg = getattr(push_res, "message", str(push_res))
+                skipped_note = ""
+                if screen["excluded"]:
+                    skipped_note = "\n\nNot committed (sensitive files): " + ", ".join(screen["excluded"][:10])
 
                 def _finish():
-                    if push_ok:
-                        messagebox.showinfo(
-                            "Committed & Pushed",
-                            f"Successfully committed and pushed to GitHub account {acc_label}!\n\nCommit: {summary_line}",
-                            parent=self.root
-                        )
-                    else:
-                        messagebox.showinfo(
-                            "Committed Locally",
-                            f"Files committed locally with author {acc_label}.\nPush status: {push_msg}",
-                            parent=self.root
-                        )
-                    self._nav_to("watched_repos")
+                    try:
+                        if not self.root.winfo_exists():
+                            return
+                        if push_ok:
+                            messagebox.showinfo(
+                                "Committed & Pushed",
+                                f"Successfully committed and pushed to GitHub account {acc_label}!\n\nCommit: {summary_line}{skipped_note}",
+                                parent=self.root
+                            )
+                        else:
+                            messagebox.showinfo(
+                                "Committed Locally",
+                                f"Files committed locally with author {acc_label}.\nPush status: {push_msg}{skipped_note}",
+                                parent=self.root
+                            )
+                        self._nav_to("watched_repos")
+                    except (tk.TclError, RuntimeError):
+                        pass
 
-                self.root.after(0, _finish)
+                try:
+                    self.root.after(0, _finish)
+                except (tk.TclError, RuntimeError):
+                    pass
             except Exception as exc:
                 log.error("Auto-commit error: %s", exc)
-                self.root.after(0, lambda: messagebox.showerror("Commit Failed", f"Auto-commit encountered an error:\n{exc}", parent=self.root))
+                err_msg = str(exc)
+
+                def _show_err():
+                    try:
+                        if self.root.winfo_exists():
+                            messagebox.showerror("Commit Failed", f"Auto-commit encountered an error:\n{err_msg}", parent=self.root)
+                    except (tk.TclError, RuntimeError):
+                        pass
+
+                try:
+                    self.root.after(0, _show_err)
+                except (tk.TclError, RuntimeError):
+                    pass
 
         threading.Thread(target=_do_auto_commit, daemon=True).start()
 
     def _refresh_ai_recommendations(self, repo_path: str):
         """Invalidate cache and re-run AI recommendations generation."""
         repo_analyzer.invalidate_repo_recommendations(repo_path)
-        messagebox.showinfo("Refreshed", "Generating fresh AI recommendations for this repository...", parent=self.root)
+        messagebox.showinfo("Refreshed", "Generating fresh recommendations for this repository...", parent=self.root)
         self._nav_to("watched_repos")
 
     def _render_repo_status_tab(self, parent, watched_all: List[Dict]):
@@ -4514,7 +4508,7 @@ class UserDashboard:
             empty.pack(fill="x", pady=(0, 10))
             tk.Label(empty, text="📂 No linked local repositories available to analyze.",
                      font=FONTS["heading_sm"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack(anchor="w")
-            tk.Label(empty, text="Link a local folder to any of your watched repositories or add a local repo to view bugs, logs, and AI recommendations.",
+            tk.Label(empty, text="Link a local folder to any of your watched repositories or add a local repo to view bugs, logs, and recommendations.",
                      font=FONTS["caption"], fg=COLORS["text_muted"], bg=COLORS["bg_card"]).pack(anchor="w", pady=(4, 12))
             tk.Button(
                 empty, text="📁 Add Local Repository", font=FONTS["label_bold"],
@@ -4579,7 +4573,7 @@ class UserDashboard:
         self._add_hover(ref_btn, COLORS["bg_card_hover"], COLORS["bg_medium"])
 
         re_ai_btn = tk.Button(
-            right_actions, text="🤖 Refresh AI Recommendations", font=FONTS["caption"],
+            right_actions, text="🔄 Refresh Recommendations", font=FONTS["caption"],
             fg=COLORS["accent"], bg=COLORS["bg_medium"], relief="flat", bd=0, cursor="hand2",
             padx=10, pady=5,
             command=lambda p=active_path: self._refresh_ai_recommendations(p)
@@ -4691,7 +4685,7 @@ class UserDashboard:
                      font=FONTS["body_md"], fg=COLORS["success"], bg=COLORS["bg_card"]).pack(anchor="w", pady=4)
 
         # ── Section 2: 🤖 AI Recommendations & Insights ──────────────────────
-        self._section_title(parent, "AI RECOMMENDATIONS & REPOSITORY INSIGHTS", pady=(10, 8))
+        self._section_title(parent, "RECOMMENDATIONS & REPOSITORY INSIGHTS", pady=(10, 8))
 
         rec_card = self._card(parent, padx=16, pady=12)
         rec_card.pack(fill="x", pady=(0, 14))
@@ -4982,7 +4976,7 @@ class UserDashboard:
         family = self._custom_font_family.get()
         scale = self._custom_font_scale.get()
         density = self._custom_density.get()
-        pattern = getattr(self, "_custom_pattern", "dot_matrix")
+        pattern = getattr(self, "_custom_pattern", "clean_solid")
         auto_push = 1 if self._custom_auto_push.get() else 0
 
         db.update_preferences(
@@ -5016,9 +5010,9 @@ class UserDashboard:
             font_family="Segoe UI",
             font_scale="standard",
             ui_density="comfortable",
-            bg_pattern="dot_matrix",
+            bg_pattern="clean_solid",
         )
-        apply_customization("github_dark", "green", "Segoe UI", "standard", "comfortable", "dot_matrix")
+        apply_customization("github_dark", "green", "Segoe UI", "standard", "comfortable", "clean_solid")
         self._rebuild_ui("customize")
 
     # ── Helpers ───────────────────────────────────────────────────────────────

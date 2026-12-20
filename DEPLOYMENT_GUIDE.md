@@ -26,7 +26,8 @@ When you downloaded CommitMaster on your second device, two things happened:
    - A complete REST API server built with Flask.
    - Endpoints for user registration, authentication, session tokens, activity logs, metrics timeseries, and administrative user management.
    - Includes a Web Status Dashboard at `http://your-server-url/`.
-   - Supports both **SQLite** (default) and **PostgreSQL** (e.g. Supabase, Neon, Render Postgres via `DATABASE_URL`).
+   - Stores data in **SQLite** only (path set by `SERVER_DB_PATH`). PostgreSQL / `DATABASE_URL` is **not** supported; if `DATABASE_URL` is set the server logs an error and ignores it.
+   - ⚠️ **Data persistence:** the SQLite file must live on persistent storage. Render's **Free** plan has an ephemeral filesystem with no persistent disks, so every deploy or restart deletes all accounts. Use a paid instance with a persistent disk (see the commented block in `render.yaml`), or the Docker image with a volume mounted at `/data`, and run `backup_server_db.py` on a schedule.
 3. **Dual-Mode Data Access Layer (`commitmaster/database.py`)**:
    - **Cloud Mode**: When `server_url` is configured in `config.json` or in the app UI, all login, signup, session, and activity calls seamlessly communicate with your central server via HTTPS.
    - **Local Mode**: When `server_url` is left empty or when working offline, the app operates against local `commitmaster.db`.

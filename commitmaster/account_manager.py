@@ -283,13 +283,26 @@ def switch_account(user_id_or_username: Any) -> Optional[Dict[str, Any]]:
     if not target:
         return None
 
+    from commitmaster import product
+    if not product.is_admin() and _account_is_privileged(target):
+        # Administrator accounts always type their password in this product.
+        return None
+
     uid = target["id"]
+    # A saved entry is only a shortcut: its session must still be valid for that account.
+    token = target.get("token", "")
+    try:
+        valid = db.validate_session_token(token) if token else None
+    except Exception:
+        valid = None
+    if not valid or valid.get("id") != uid:
+        return None
+
     data["active_user_id"] = uid
     target["last_active"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     _write_data(data)
 
     # Sync token file
-    token = target.get("token", "")
     if token:
         try:
             with open(_TOKEN_FILE, "w", encoding="utf-8") as f:
@@ -302,6 +315,89 @@ def switch_account(user_id_or_username: Any) -> Optional[Dict[str, Any]]:
     if live_user:
         return live_user
     return target
+
+
+def _account_is_privileged(acc: Dict[str, Any]) -> bool:
+    """True when the saved entry, or its database row, is an administrator account."""
+    if (acc.get("role") or "").lower() == "admin":
+        return True
+    try:
+        row = db.get_user(acc.get("id")) if acc.get("id") else None
+        return bool(row) and (row.get("role") or "").lower() == "admin"
+    except Exception:
+        return False
+
+
+def is_privileged_account(user_id: Optional[int]) -> bool:
+    """True when the local database marks this account as an administrator."""
+    if not user_id:
+        return False
+    return _account_is_privileged({"id": user_id})
+
+
+def forget_privileged_sessions() -> int:
+    """Strip saved administrator sessions from this product's data folder.
+
+    The user and demo products never sign anybody in as an administrator without a
+    password. Older builds shared one data folder with the admin console, so an
+    admin session token could be left behind here and resumed on the next launch.
+    This removes the stray admin token file, the tokens of admin-role quick sign-in
+    entries, and their local session rows. The entries themselves stay, so the
+    person can still sign in by typing the password. Returns how many were cleared.
+    """
+    from commitmaster import product
+    if product.is_admin():
+        return 0
+    cleared = 0
+    try:
+        admin_tok = paths.get_admin_token_path()
+        if os.path.exists(admin_tok):
+            os.remove(admin_tok)
+            cleared += 1
+    except Exception:
+        pass
+
+    data = _read_data()
+    changed = False
+    privileged_ids = []
+    for acc in data.get("accounts", []):
+        if _account_is_privileged(acc):
+            privileged_ids.append(acc.get("id"))
+            if acc.get("token"):
+                acc["token"] = ""
+                changed = True
+                cleared += 1
+            if acc.get("is_default"):
+                acc["is_default"] = False
+                changed = True
+    if privileged_ids and data.get("active_user_id") in privileged_ids:
+        data["active_user_id"] = None
+        changed = True
+        try:
+            if os.path.exists(_TOKEN_FILE):
+                os.remove(_TOKEN_FILE)
+        except Exception:
+            pass
+        try:
+            db.set_active_session_token("")
+        except Exception:
+            pass
+    if changed:
+        _write_data(data)
+
+    try:
+        conn = db.get_conn()
+        cur = conn.execute(
+            "DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE role = 'admin')")
+        if cur.rowcount and cur.rowcount > 0:
+            cleared += cur.rowcount
+        conn.commit()
+    except Exception:
+        pass
+    if cleared:
+        log.info("Removed %d saved administrator session(s) from the %s data folder.",
+                 cleared, product.current())
+    return cleared
 
 
 def clear_active_account() -> None:
@@ -558,6 +654,17 @@ class AccountSwitcherDialog:
         switched_user = switch_account(account["id"])
         if switched_user and self.on_switch:
             self.on_switch(switched_user)
+        elif not switched_user:
+            try:
+                from tkinter import messagebox
+                messagebox.showinfo(
+                    "Sign in required",
+                    f"Sign in to {account.get('username') or 'this account'} with its password.\n\n"
+                    "Use Add account, or sign out and sign in again.",
+                    parent=self.parent if hasattr(self, "parent") else None,
+                )
+            except Exception:
+                pass
 
     def _do_remove(self, user_id: int):
         remove_saved_account(user_id)

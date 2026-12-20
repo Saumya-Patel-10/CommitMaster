@@ -7,6 +7,10 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
+      # Render puts one proxy in front of the app. Trusting that hop lets login rate
+      # limits see each client's own address instead of the proxy's.
+      - key: TRUST_PROXY_HOPS
+        value: "1"
       # Administrator identity is NEVER stored in source control.
       # Enter these values privately in the Render dashboard.
       - key: ADMIN_USERNAME
@@ -17,3 +21,18 @@ services:
         sync: false
       - key: ADMIN_MIGRATION_SECRET
         sync: false
+      # Encrypts stored GitHub tokens / AI keys (AES-256-GCM). Set a long random value.
+      - key: SERVER_ENCRYPTION_KEY
+        sync: false
+    # DATA SAFETY: the server stores everything in SQLite. On Render's Free plan the
+    # filesystem is ephemeral, so every deploy or restart deletes all accounts and data.
+    # PostgreSQL / DATABASE_URL is not supported. For data that persists, use a paid
+    # instance type with a persistent disk by uncommenting the lines below:
+    # plan: starter
+    # disk:
+    #   name: commitmaster-data
+    #   mountPath: /var/data
+    #   sizeGB: 1
+    # and add this env var:
+    #   - key: SERVER_DB_PATH
+    #     value: /var/data/server_commitmaster.db

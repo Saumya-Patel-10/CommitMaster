@@ -333,7 +333,7 @@ def preview_and_commit(
 
         # AI status badge (top-right)
         ai_badge = tk.Label(
-            header, text="⏳ AI generating…", fg=C["warn_fg"],
+            header, text="⏳ Generating…", fg=C["warn_fg"],
             bg=C["bg2"], font=("Segoe UI", 9),
         )
         if ai_future is not None:
@@ -404,7 +404,7 @@ def preview_and_commit(
                      fg=C["text2"], bg=C["bg2"],
                      font=("Segoe UI", 9)).pack(anchor="w")
 
-            entry_var = tk.StringVar(value="⏳  AI is generating commit message…")
+            entry_var = tk.StringVar(value="⏳  Generating commit message…")
             entry = tk.Entry(
                 entry_frame,
                 textvariable=entry_var,
@@ -470,11 +470,11 @@ def preview_and_commit(
                             if msg:
                                 entry.delete(0, tk.END)
                                 entry.insert(0, msg)
-                        ai_badge.config(text="✅ AI messages ready", fg=C["accent"])
+                        ai_badge.config(text="✅ Commit messages ready", fg=C["accent"])
                         log.debug("AI messages injected into preview dialog.")
                     except Exception as exc:
                         log.error("AI future raised: %s", exc)
-                        ai_badge.config(text="⚠ AI unavailable (fallback used)", fg=C["warn_fg"])
+                        ai_badge.config(text="⚠ Generator unavailable (basic messages used)", fg=C["warn_fg"])
                         for group, entry in entries.items():
                             if entry.get().startswith("⏳"):
                                 from commitmaster.ai_messages import FALLBACK_MESSAGES
@@ -803,6 +803,18 @@ def ask_pre_commit_issues_warning(
         )
         top_copy_btn.pack(side="right")
 
+        def _do_save_md(btn_widget):
+            from commitmaster.issue_view import save_markdown_report
+            save_markdown_report(win, issues_by_file, repo_name=repo_name, button=btn_widget)
+
+        top_md_btn = tk.Button(
+            badges_row, text="⬇ Download Markdown", font=("Segoe UI", 9, "bold"),
+            fg="#ffffff", bg="#1f6feb", activebackground="#388bfd", activeforeground="#ffffff",
+            relief="flat", bd=0, cursor="hand2", padx=10, pady=2,
+            command=lambda: _do_save_md(top_md_btn)
+        )
+        top_md_btn.pack(side="right", padx=(0, 8))
+
         # Scrollable issues container
         list_card = tk.Frame(outer, bg=C["bg2"], highlightthickness=1, highlightbackground=C["border"])
         list_card.pack(fill="both", expand=True, pady=(4, 14))
@@ -907,6 +919,14 @@ def ask_pre_commit_issues_warning(
             command=lambda: _do_copy_log(copy_all_btn),
         )
         copy_all_btn.pack(side="right")
+
+        md_all_btn = tk.Button(
+            btn_row, text="⬇ Download Markdown", font=("Segoe UI", 9, "bold"),
+            fg="#ffffff", bg="#1f6feb", activebackground="#388bfd", activeforeground="#ffffff",
+            relief="flat", bd=0, cursor="hand2", padx=12, pady=8,
+            command=lambda: _do_save_md(md_all_btn),
+        )
+        md_all_btn.pack(side="right", padx=(0, 8))
 
         win.protocol("WM_DELETE_WINDOW", _cancel)
         win.update_idletasks()

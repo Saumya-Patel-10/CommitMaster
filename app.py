@@ -87,6 +87,15 @@ def _resume_saved_session():
     # The token must belong to the account that is marked active on this device.
     if user.get("id") != active_id:
         return None
+    # An administrator account is never resumed without a password. Older builds
+    # shared a data folder with the admin console and left its session here.
+    if (user.get("role") or "").lower() == "admin" or account_manager.is_privileged_account(user.get("id")):
+        _clear_token()
+        try:
+            account_manager.clear_active_account()
+        except Exception:
+            pass
+        return None
     return user
 
 
@@ -117,16 +126,35 @@ def _auto_configure_ai_async() -> None:
     threading.Thread(target=work, daemon=True, name="ai-autoconfig").start()
 
 
+class HandoffRejected(RuntimeError):
+    """The handoff's session token did not prove who the workspace belongs to."""
+
+
 def _apply_handoff(handoff: dict) -> dict:
-    """A handoff may open a normal workspace or a read-only impersonation. Never admin."""
-    user = dict(handoff.get("user") or {})
-    user["role"] = "user"
-    user.pop("password", None)
-    user.pop("password_hash", None)
+    """A handoff may open a normal workspace or a read-only impersonation. Never admin.
+
+    The handoff file is only a pointer. Anyone can start the app with --handoff and a
+    file they wrote, so the account comes from validating the session token, never
+    from the file's user fields.
+    """
+    claimed = dict(handoff.get("user") or {})
     token = handoff.get("token") or ""
-    if token:
-        _save_token(token)
-        db.set_active_session_token(token)
+    if not token:
+        raise HandoffRejected("handoff is missing a session token")
+    try:
+        verified = db.validate_session_token(token)
+    except Exception:
+        verified = None
+    if not verified:
+        raise HandoffRejected("handoff session token is not valid")
+    verified = dict(verified)
+    if claimed.get("id") is not None and claimed.get("id") != verified.get("id"):
+        raise HandoffRejected("handoff names a different account than its session token")
+    user = {k: v for k, v in verified.items()
+            if k not in ("password", "password_hash", "token", "github_token")}
+    user["role"] = "user"
+    _save_token(token)
+    db.set_active_session_token(token)
     if handoff.get("read_only"):
         os.environ["COMMITMASTER_SESSION_READ_ONLY"] = "1"
     else:
@@ -164,10 +192,26 @@ def run_session_loop(handoff: dict | None = None) -> None:
         except Exception:
             pass
 
+        # Older builds shared one data folder with the admin console. Remove any admin
+        # session they left here so this app never opens straight into that account.
+        try:
+            account_manager.forget_privileged_sessions()
+        except Exception:
+            pass
+
         if handoff is None and not product.is_demo():
             _run_first_run_setup()
 
-        current_user = _apply_handoff(handoff) if handoff else _resume_saved_session()
+        current_user = None
+        if handoff:
+            try:
+                current_user = _apply_handoff(handoff)
+            except HandoffRejected as exc:
+                from commitmaster.logger import get as _get_logger
+                _get_logger("app").warning("Ignored a handoff: %s", exc)
+                handoff = None
+        else:
+            current_user = _resume_saved_session()
 
         while True:
             if not current_user:
@@ -258,7 +302,10 @@ def launch_app():
     ignored = {"--admin", "--admin-edition"}
     if any(arg in ignored for arg in sys.argv[1:]):
         sys.argv = [sys.argv[0]] + [arg for arg in sys.argv[1:] if arg not in ignored]
-    handoff = user_mode.consume_handoff(sys.argv[1:])
+    try:
+        handoff = user_mode.consume_handoff(sys.argv[1:])
+    except user_mode.HandoffError:
+        handoff = None  # a bad handoff falls back to the normal sign-in screen
     run_session_loop(handoff=handoff)
 
 
