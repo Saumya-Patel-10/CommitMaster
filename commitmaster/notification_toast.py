@@ -17,6 +17,7 @@ import time
 import tkinter as tk
 from typing import Callable, List, Optional, Tuple
 
+from commitmaster import ui_kit
 from commitmaster.app_styles import COLORS, FONTS
 from commitmaster.logger import get
 from commitmaster import windows_integration
@@ -104,7 +105,7 @@ class NotificationToast:
         parent = self.master or tk._default_root
         if not parent:
             # Standalone root
-            self._own_root = tk.Tk()
+            self._own_root = ui_kit.new_root()
             self._own_root.withdraw()
             self.win = tk.Toplevel(self._own_root)
         else:
@@ -209,9 +210,9 @@ class NotificationToast:
             no_btn = tk.Button(
                 btn_row, text="✖ No, help me commit",
                 font=("Segoe UI", 9, "bold"),
-                bg=COLORS["accent"], fg="#0d1117",
+                bg=COLORS["accent"], fg=COLORS["text_on_accent"],
                 activebackground=COLORS["accent_hover"],
-                activeforeground="#0d1117",
+                activeforeground=COLORS["text_on_accent"],
                 relief="flat", bd=0, cursor="hand2",
                 padx=10, pady=5, command=self._do_no
             )
@@ -245,9 +246,9 @@ class NotificationToast:
             commit_btn = tk.Button(
                 btn_row, text="🚀 Review & Commit",
                 font=("Segoe UI", 9, "bold"),
-                bg=COLORS["accent"], fg="#0d1117",
+                bg=COLORS["accent"], fg=COLORS["text_on_accent"],
                 activebackground=COLORS["accent_hover"],
-                activeforeground="#0d1117",
+                activeforeground=COLORS["text_on_accent"],
                 relief="flat", bd=0, cursor="hand2",
                 padx=10, pady=5, command=self._do_commit
             )

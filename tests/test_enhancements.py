@@ -88,6 +88,40 @@ class TestEnhancements(unittest.TestCase):
         self.assertIn("Recommended Fix: Store key in environment variable.", report)
         self.assertIn("Project Hardening: • Store keys in AWS Secrets Manager.", report)
 
+    def test_vulnerability_log_markdown_export(self):
+        issues = {
+            "config.py": [{
+                "severity": "security",
+                "title": "Hardcoded AWS Access Key",
+                "line": 15,
+                "reference": "CWE-798",
+                "category": "SECURITY BREACH",
+                "context": [{"line": 15, "hit": True, "text": "x = '```' + AWS_KEY"}],
+                "explanation": "Hardcoded credentials present in source file.",
+                "fix": "Store key in environment variable.",
+                "hardening": "• Store keys in AWS Secrets Manager.\n• Enforce pre-commit scanning.",
+            }]
+        }
+        md = file_inspector.format_issue_report_markdown(issues, "CommitMaster")
+        self.assertTrue(md.startswith("# CommitMaster Pre-Commit Health & Vulnerability Audit Report"))
+        self.assertIn("| **Repository** | CommitMaster |", md)
+        self.assertIn("## `config.py`", md)
+        self.assertIn("### 1. [SECURITY] Hardcoded AWS Access Key", md)
+        self.assertIn("**Line 15** · CWE-798", md)
+        self.assertIn("**Why it matters:** Hardcoded credentials present in source file.", md)
+        self.assertIn("- Store keys in AWS Secrets Manager.", md)
+        # Code containing ``` must not close the fence early.
+        self.assertIn("````text\n>   15 | x = '```' + AWS_KEY\n````", md)
+        name = file_inspector.markdown_report_filename("My Repo/x")
+        self.assertRegex(name, r"^My-Repo-x-vulnerability-log-\d{8}-\d{6}\.md$")
+
+    def test_encrypted_secret_migration_not_flagged_as_sql_injection(self):
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for rel in ("commitmaster/database.py", "server.py"):
+            flagged = [i for i in file_inspector.inspect_file(repo, rel)
+                       if "SQL injection" in str(i.get("title", ""))]
+            self.assertEqual(flagged, [], f"{rel} still flagged at lines {[i.get('line') for i in flagged]}")
+
     def test_virus_malware_detection(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmpdir:

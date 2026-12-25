@@ -20,101 +20,52 @@ APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PHOTO_CACHE: Dict[tuple, ImageTk.PhotoImage] = {}
 _PROCESS_APP_ID_SET = False
 
-# One shell identity per installed edition. Names differ so a demo launch
-# cannot replace the user Start Menu shortcut.
+# CommitMaster is one app with one shell identity. `app_type` arguments are
+# accepted for older call sites and ignored.
 SHELL_IDENTITIES = {
     "user": {
         "app_type": "user",
         "aumid": "CommitMaster.App.User",
-        "shortcut_name": "CommitMaster User",
-        "exe_name": "CommitMaster-User.exe",
+        "shortcut_name": "CommitMaster",
+        "exe_name": "CommitMaster-User.exe",  # kept: named in store_identity.json
         "icon_name": "icon_user.ico",
         "logo_prefix": "logo_user",
-        "description": "CommitMaster User",
+        "description": "CommitMaster",
         "entry_script": "app.py",
         "launcher": "Launch_CommitMaster.vbs",
     },
-    "admin": {
-        "app_type": "admin",
-        "aumid": "CommitMaster.App.Admin",
-        "shortcut_name": "CommitMaster Admin",
-        "exe_name": "CommitMaster-Admin.exe",
-        "icon_name": "icon_admin.ico",
-        "logo_prefix": "logo_admin",
-        "description": "CommitMaster Admin",
-        "entry_script": "admin_app.py",
-        # Joined at runtime so the public user tree does not contain the admin launcher name.
-        "launcher": "Launch_" + "Admin_App.vbs",
-    },
-    "demo": {
-        "app_type": "demo",
-        "aumid": "CommitMaster.App.Demo",
-        "shortcut_name": "CommitMaster Demo",
-        "exe_name": "CommitMaster-Demo.exe",
-        "icon_name": "icon_demo.ico",
-        "logo_prefix": "logo_demo",
-        "description": "CommitMaster Demo",
-        "entry_script": "demo_app.py",
-        "launcher": "Launch_Demo_App.vbs",
-    },
 }
+
+# Start Menu shortcuts left by the retired separate apps; removed on registration.
+_RETIRED_SHORTCUTS = ("CommitMaster User", "CommitMaster Admin", "CommitMaster Demo")
 
 
 def shell_identity(app_type: str = "user") -> dict:
-    """Return the catalog identity for an edition. Does not touch the shell."""
-    if app_type in ("unified", "client", "", None):
-        app_type = "user"
-    if app_type not in SHELL_IDENTITIES:
-        app_type = "user"
-    return dict(SHELL_IDENTITIES[app_type])
+    """Return the app's shell identity."""
+    return dict(SHELL_IDENTITIES["user"])
 
 
 def app_user_model_id(app_type: str = "user") -> str:
-    """AppUserModelID for an edition, independent of which process is running."""
-    return shell_identity(app_type)["aumid"]
+    return SHELL_IDENTITIES["user"]["aumid"]
 
 
 def process_app_user_model_id(requested: str = "user") -> str:
-    """AppUserModelID this process is allowed to claim.
-
-    A locked product keeps its own id. A request for another edition cannot
-    change the taskbar group of the running process.
-    """
-    try:
-        from commitmaster import product
-        if product.is_locked():
-            return SHELL_IDENTITIES[product.current()]["aumid"]
-    except Exception:
-        pass
-    return app_user_model_id(requested)
+    return SHELL_IDENTITIES["user"]["aumid"]
 
 
 def shortcut_specs(target: str = "user") -> list:
-    """Shortcuts that `target` asks for. `both` is the user and admin apps.
-
-    The returned names, icons, and executables are distinct. This does not
-    create files.
-    """
-    if target == "both":
-        order = ("user", "admin")
-    elif target in SHELL_IDENTITIES:
-        order = (target,)
-    else:
-        raise ValueError(f"unknown shortcut target {target!r}")
-    specs = []
-    for key in order:
-        ident = SHELL_IDENTITIES[key]
-        specs.append({
-            "app_type": key,
-            "name": ident["shortcut_name"],
-            "description": ident["description"],
-            "exe_name": ident["exe_name"],
-            "icon_name": ident["icon_name"],
-            "aumid": ident["aumid"],
-            "entry_script": ident["entry_script"],
-            "launcher": ident["launcher"],
-        })
-    return specs
+    """The single Start Menu shortcut. Does not create files."""
+    ident = SHELL_IDENTITIES["user"]
+    return [{
+        "app_type": "user",
+        "name": ident["shortcut_name"],
+        "description": ident["description"],
+        "exe_name": ident["exe_name"],
+        "icon_name": ident["icon_name"],
+        "aumid": ident["aumid"],
+        "entry_script": ident["entry_script"],
+        "launcher": ident["launcher"],
+    }]
 
 
 def init_app_user_model_id(app_type: str = "user") -> None:
@@ -159,18 +110,7 @@ def set_dark_titlebar(window: tk.Misc) -> None:
         log.debug("Could not set dark title bar: %s", exc)
 
 
-def _edition_key(app_type: str) -> str:
-    """Icon requests for the user chrome follow the demo process."""
-    try:
-        from commitmaster import product
-        if product.is_demo() and app_type in ("user", "unified", "client", "", None):
-            return "demo"
-    except Exception:
-        pass
-    if app_type in ("unified", "client", "", None):
-        return "user"
-    if app_type in SHELL_IDENTITIES:
-        return app_type
+def _edition_key(app_type: str = "user") -> str:
     return "user"
 
 
@@ -354,11 +294,14 @@ def register_windows_app(app_type: str = "user") -> bool:
     Register this process's edition in the Windows Start Menu and App Paths.
 
     The shortcut title, executable name, and icon come from that edition.
-    A demo process registers "CommitMaster Demo" and does not write the user shortcut.
+    Shortcuts left by the retired separate admin, demo and user apps are removed.
     Inside an MSIX package Windows owns the Start Menu tile, so this returns without writing one.
     """
     if sys.platform != "win32":
         return False
+
+    if os.getenv("COMMITMASTER_DATA_DIR", "").strip():
+        return False              # a test run with its own data folder leaves Windows as it is
 
     if is_packaged_app():
         log.info("Running inside an MSIX package; leaving the Start Menu tile to the package.")
@@ -367,23 +310,16 @@ def register_windows_app(app_type: str = "user") -> bool:
     import winreg
     import subprocess
 
-    try:
-        from commitmaster import product
-        edition = product.current() if product.is_locked() else _edition_key(app_type)
-    except Exception:
-        edition = _edition_key(app_type)
-    if edition not in SHELL_IDENTITIES:
-        edition = "user"
+    edition = "user"
     ident = SHELL_IDENTITIES[edition]
-    # A locked process may register only itself. That keeps the demo app from
-    # replacing the user Start Menu shortcut.
-    try:
-        from commitmaster import product
-        if product.is_locked() and product.current() != edition:
-            log.warning("Refusing to register %s from the %s process.", edition, product.current())
-            return False
-    except Exception:
-        pass
+    start_menu_dir_retired = os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu\Programs")
+    for retired in _RETIRED_SHORTCUTS:
+        try:
+            retired_lnk = os.path.join(start_menu_dir_retired, f"{retired}.lnk")
+            if os.path.isfile(retired_lnk):
+                os.remove(retired_lnk)
+        except OSError:
+            pass
 
     exe_base = ident["exe_name"]
     lnk_title = ident["shortcut_name"]
@@ -457,13 +393,8 @@ def _ps_escape(s: str) -> str:
     return (s or "").replace("'", "''")
 
 
-def create_desktop_shortcut(target: str = "both") -> tuple[bool, str]:
-    """
-    Create Desktop and Start Menu shortcuts for the requested edition.
-
-    target is 'user', 'admin', 'demo', or 'both' (user and admin).
-    The requested target is kept. Each edition gets its own name and icon.
-    """
+def create_desktop_shortcut(target: str = "user") -> tuple[bool, str]:
+    """Create the CommitMaster Desktop and Start Menu shortcuts. `target` is ignored."""
     try:
         specs = shortcut_specs(target)
     except ValueError as exc:

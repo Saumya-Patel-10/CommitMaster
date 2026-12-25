@@ -22,16 +22,19 @@ Reliability notes (see docs/audit/git-hang-root-cause.md):
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Callable, Collection, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import threading
 
+from commitmaster import action_gateway
+from commitmaster.action_gateway import Approval, PermissionDenied
 from commitmaster.git_runner import (
     OperationCancelled,
     RepoBusyError,
@@ -88,6 +91,12 @@ _FAILURE_REASONS: Tuple[Tuple[str, Tuple[str, ...], str], ...] = (
                           "updates were rejected because the remote contains work"),
      "The remote branch has commits you do not have. Pull or fetch and merge, then push again. "
      "Nothing was overwritten and your local commit is safe."),
+    ("too_large", ("gh001", "file size limit", "large files detected"),
+     "GitHub refuses files over 100 MB, and one is in the commits being pushed. Take that file out of those commits "
+     "(or track it with Git LFS), then push again. Nothing was uploaded and your commits are safe on this PC."),
+    ("secret_blocked", ("push cannot contain secrets", "gitguardian", "secret-scanning/unblock-secret"),
+     "GitHub found a password, key or token in the commits being pushed and blocked them. Remove it from those "
+     "commits and replace the key at its provider. Nothing was uploaded."),
     ("protected_branch", ("protected branch", "gh006", "gh013", "repository rule violations"),
      "The branch is protected or a repository rule blocked the push. Push to another branch and open a pull request."),
     ("hook_rejected", ("pre-receive hook declined", "hook declined", "remote rejected"),
@@ -135,6 +144,13 @@ def clean_output(text: str) -> str:
     return "\n".join(kept).strip()
 
 
+def start_failure(exc: OSError) -> str:
+    """Why git could not be started. Windows reports an over-long command as "file not found" too."""
+    if getattr(exc, "winerror", None) == 206:
+        return "Too many files were passed to git in one command. Please report this as a CommitMaster bug."
+    return "git was not found on PATH. Install Git for Windows first."
+
+
 _RUN_FORBIDDEN = ("--no-verify", "--force", "--force-with-lease")
 
 
@@ -147,6 +163,7 @@ def _run(
     cancel: Optional[threading.Event] = None,
     on_line: Optional[Callable[[str, str], None]] = None,
     idle_timeout: Optional[float] = None,
+    stdin_data: Optional[bytes] = None,
 ):
     """Run git (or another command). Raises GitError for forbidden flags,
     subprocess.TimeoutExpired on timeout/idle hang, OperationCancelled on cancel."""
@@ -162,10 +179,10 @@ def _run(
     try:
         result = run_process(
             args, cwd=cwd, env=hardened_env(env), timeout=timeout,
-            idle_timeout=idle_timeout, cancel=cancel, on_line=on_line,
+            idle_timeout=idle_timeout, cancel=cancel, on_line=on_line, stdin_data=stdin_data,
         )
-    except FileNotFoundError:
-        raise GitError("git was not found on PATH. Install Git for Windows first.")
+    except FileNotFoundError as exc:
+        raise GitError(start_failure(exc))
     if result.cancelled:
         raise OperationCancelled("Operation cancelled.")
     if result.timed_out or result.hung:
@@ -185,6 +202,7 @@ def _repo_root(repo_path: str) -> str:
 def normalize_files(repo_path: str, files: Iterable[str]) -> List[str]:
     root = _repo_root(repo_path)
     cleaned: List[str] = []
+    folders: List[str] = []
     for raw in files:
         if raw is None or not str(raw).strip():
             raise GitError("refusing an empty path")
@@ -195,8 +213,16 @@ def normalize_files(repo_path: str, files: Iterable[str]) -> List[str]:
         if os.path.commonpath([root, full]) != root:
             raise GitError(f"refusing path outside the repository: {raw}")
         if os.path.isdir(full):
-            raise GitError(f"refusing to add a directory ({rel}); name each file")
+            folders.append(rel)
         cleaned.append(rel)
+    if folders:
+        # Fine when git tracks that exact path (a submodule, or a file replaced by a folder).
+        tracked = set(_run(["git", "-C", repo_path, "ls-files", "-z", "--full-name"], timeout=60).stdout.split("\0"))
+        tree = set(_run(["git", "-C", repo_path, "ls-tree", "-r", "-z", "--name-only", "--full-tree", "HEAD"],
+                        timeout=60).stdout.split("\0"))
+        for rel in folders:
+            if rel not in tracked and rel not in tree:
+                raise GitError(f"refusing to add a directory ({rel}); name each file")
     if len(set(cleaned)) != len(cleaned):
         raise GitError("duplicate paths in the commit request")
     return cleaned
@@ -204,24 +230,6 @@ def normalize_files(repo_path: str, files: Iterable[str]) -> List[str]:
 
 def _session_is_read_only() -> bool:
     return os.getenv("COMMITMASTER_SESSION_READ_ONLY", "").strip() in ("1", "true", "True")
-
-
-def _demo_blocks_remote(remote_url: str) -> Optional[str]:
-    try:
-        from commitmaster import product
-        if not product.is_demo():
-            return None
-    except Exception:
-        return None
-    url = (remote_url or "").strip()
-    if not url:
-        return None
-    lowered = url.lower()
-    if lowered.startswith("file://") or lowered.startswith("/") or (len(lowered) > 2 and lowered[1] == ":"):
-        return None
-    if "github.com" in lowered or lowered.startswith("http://") or lowered.startswith("https://") or lowered.startswith("git@"):
-        return "Demo app refuses to push to a real remote."
-    return None
 
 
 # ── repository state helpers (read-only) ──────────────────────────────────────
@@ -268,7 +276,130 @@ def local_sha(repo_path: str, ref: str = "HEAD") -> Optional[str]:
     return sha if result.returncode == 0 and sha else None
 
 
+# ── gateway requests ──────────────────────────────────────────────────────────
+
+def commit_request(repo_path: str, files: Sequence[str], message: str, *, origin: str = "user") -> action_gateway.ActionRequest:
+    """The exact request a commit is authorised against. Build approvals from this."""
+    wanted = normalize_files(repo_path, files)
+    return action_gateway.ActionRequest.build(
+        "commit", os.path.realpath(repo_path),
+        {"files": sorted(wanted), "message_sha256": action_gateway.text_digest((message or "").strip())},
+        purpose="Create a commit from the selected files",
+        risks=("Records the selected files' current contents in history",),
+        origin=origin)
+
+
+def push_request(repo_path: str, remote: str, branch: str, remote_url: str = "", *,
+                 origin: str = "user") -> action_gateway.ActionRequest:
+    return action_gateway.ActionRequest.build(
+        "push", os.path.realpath(repo_path),
+        {"remote": remote, "branch": branch, "url": _strip_credentials(remote_url)},
+        purpose="Upload local commits to the remote branch",
+        risks=("Commits become visible to everyone with access to the remote",),
+        origin=origin)
+
+
+def _strip_credentials(url: str) -> str:
+    return re.sub(r"(?<=://)[^/@\s]+@", "", url or "")
+
+
+def staged_secret_findings(repo_path: str, paths: Sequence[str], env: Optional[dict] = None) -> Dict[str, List[str]]:
+    """Secret types that the *staged* version of each path would add to history ({} when clean).
+
+    Reads the staged objects, so a file edited after the preview is judged as it would be
+    committed. Fail-closed: if the scan itself fails, every path is reported.
+    """
+    from commitmaster import commit_core
+    listed = _run(["git", "-C", repo_path, "ls-files", "-s", "-z"], env=env, timeout=60)
+    if listed.returncode != 0:
+        return {p: ["scan failed"] for p in paths}
+    wanted, blobs = set(paths), {}
+    for record in listed.stdout.split("\0"):
+        if record:
+            meta, path = record.split("\t", 1)
+            if path in wanted and not meta.startswith(commit_core.GITLINK):
+                blobs[path] = meta.split()[1]
+    return commit_core.introduced_secrets(repo_path, blobs, local_sha(repo_path, "HEAD"), env=env)
+
+
 # ── commit ────────────────────────────────────────────────────────────────────
+
+def series_request(repo_path: str, pairs: Sequence[Tuple[str, str]], *, origin: str = "user") -> action_gateway.ActionRequest:
+    """The exact request a one-commit-per-file run is authorised against."""
+    wanted = normalize_files(repo_path, [p for p, _ in pairs])
+    messages = "\0".join(f"{p}\0{(m or '').strip()}" for p, m in sorted(zip(wanted, (m for _, m in pairs))))
+    return action_gateway.ActionRequest.build(
+        "commit", os.path.realpath(repo_path),
+        {"files": sorted(wanted), "message_sha256": action_gateway.text_digest(messages), "separate": True},
+        purpose=f"Create {len(wanted)} commits, one per selected file",
+        risks=("Records the selected files' current contents in history",),
+        origin=origin)
+
+
+def _check_message(text: str) -> None:
+    if not text:
+        raise GitError("Commit refused: empty message.")
+    if "--no-verify" in text:
+        raise GitError("Commit refused.")
+
+
+@contextlib.contextmanager
+def _commit_job(repo_path: str, files: Sequence[str], build_request, *, confirmed: bool,
+                approval: Optional[Approval], lock_timeout: float, cancel, on_stage, on_line):
+    """Lock, authorise and stage. Yields (job, granted approval) for both commit styles."""
+    from commitmaster import commit_core
+    if not confirmed and approval is None:
+        raise GitError("Commit refused until the exact file list is previewed and confirmed.")
+    if _session_is_read_only():
+        raise GitError("This session is read-only. Commit refused.")
+    stage = on_stage or (lambda name, detail="": None)
+    lock = RepoLock(repo_path, owner="commit", timeout=lock_timeout)
+    try:
+        lock.acquire()
+    except RepoBusyError as exc:
+        raise GitError(str(exc))
+    job = None
+    try:
+        stage("preparing", "Validating the file list")
+        root = _repo_root(repo_path)
+        wanted = normalize_files(repo_path, files)
+        if not wanted:
+            raise GitError("Nothing to commit.")
+        try:
+            granted = action_gateway.authorize(build_request(), approval, confirmed=confirmed)
+        except PermissionDenied as exc:
+            raise GitError(str(exc))
+        busy = in_progress_operation(repo_path)
+        if busy in ("merge", "rebase", "cherry-pick", "revert"):
+            raise GitError(f"A {busy} is in progress in this repository. Finish or abort it "
+                           "before committing from CommitMaster.")
+        job = commit_core.CommitJob(root, cancel=cancel, on_stage=stage, on_line=on_line)
+        job.snapshot(wanted)
+        yield job, granted
+    except subprocess.TimeoutExpired as exc:
+        kind = "stopped producing output" if getattr(exc, "hung", False) else "timed out"
+        known = ("read-tree", "update-index", "commit", "fast-import", "ls-files", "diff-tree")
+        sub = next((a for a in exc.cmd[1:] if a in known), "command")
+        raise GitError(f"git {sub} {kind} while committing. A repository hook may be waiting for input. "
+                       "Nothing was pushed and no work was discarded.")
+    finally:
+        if job is not None:
+            job.close()
+        lock.release()
+
+
+def _refusals(job, granted, acknowledged: Collection[str]) -> Dict[str, str]:
+    """{path: reason} for every selected file that must not be committed as it stands."""
+    job.stage("checking", "Checking the staged snapshot for secrets")
+    problems = dict(job.bad)
+    problems.update(job.oversized())
+    if "secrets" not in granted.overrides:
+        allowed = set(acknowledged)
+        for path, kinds in job.secrets().items():
+            if path not in allowed:
+                problems[path] = "possible secret: " + ", ".join(kinds)
+    return problems
+
 
 def commit_authorized(
     repo_path: str,
@@ -276,92 +407,79 @@ def commit_authorized(
     message: str,
     *,
     confirmed: bool = False,
+    approval: Optional[Approval] = None,
+    origin: str = "user",
+    acknowledged_secret_paths: Collection[str] = (),
     cancel: Optional[threading.Event] = None,
     on_stage: Optional[Callable[[str, str], None]] = None,
     on_line: Optional[Callable[[str, str], None]] = None,
     lock_timeout: float = LOCK_WAIT_SECONDS,
-    command_timeout: int = 60,
 ) -> str:
-    """Commit exactly the named files. Does not reset or rewrite the real index.
+    """Commit exactly the named files as one commit. All of them, or nothing.
 
-    Concurrent callers on one repository are queued (up to ``lock_timeout``
-    seconds) instead of racing on ``.git/refs`` (FINDING-GIT-01).
+    Every commit passes ``action_gateway.authorize`` (bound to the exact files and message)
+    and a secret scan of the staged snapshot right before ``git commit``. A new secret blocks
+    the commit unless the user acknowledged that path, or the approval carries the ``secrets``
+    override. The GitError raised for blocked files has ``problems`` = {path: reason}.
+
+    Concurrent callers on one repository are queued (up to ``lock_timeout`` seconds).
     """
-    if not confirmed:
-        raise GitError("Commit refused until the exact file list is previewed and confirmed.")
-    if _session_is_read_only():
-        raise GitError("This session is read-only. Commit refused.")
+    from commitmaster import commit_core
     text = (message or "").strip()
-    if not text:
-        raise GitError("Commit refused: empty message.")
-    if "--no-verify" in text:
-        raise GitError("Commit refused.")
-    stage = on_stage or (lambda name, detail="": None)
+    if confirmed or approval is not None:
+        _check_message(text)
+    with _commit_job(repo_path, files, lambda: commit_request(repo_path, files, text, origin=origin),
+                     confirmed=confirmed, approval=approval, lock_timeout=lock_timeout,
+                     cancel=cancel, on_stage=on_stage, on_line=on_line) as (job, granted):
+        problems = _refusals(job, granted, acknowledged_secret_paths)
+        if problems:
+            secret = any(why.startswith("possible secret") for why in problems.values())
+            raise commit_core._blocked(
+                ("Commit refused: possible secrets in the staged files: " if secret
+                 else "Commit refused, these files cannot be committed: ")
+                + commit_core._listing(problems)
+                + ". Leave them out, fix them, or review and acknowledge the warning first.", problems)
+        if not job.changed:
+            job.sync_index()
+            raise GitError("Nothing to commit: the selected files already match the last commit.")
+        job.stage("committing", "Creating the commit (repository hooks run now)")
+        job.commit_once(text)
+        job.sync_index()
+        summary = _run(["git", "-C", repo_path, "log", "-1", "--oneline"], timeout=30)
+        return (summary.stdout or text).strip()
 
-    try:
-        lock = RepoLock(repo_path, owner="commit", timeout=lock_timeout)
-        lock.acquire()
-    except RepoBusyError as exc:
-        raise GitError(str(exc))
-    try:
-        stage("preparing", "Validating the file list")
-        wanted = normalize_files(repo_path, files)
-        if not wanted:
-            raise GitError("Nothing to commit.")
-        if in_progress_operation(repo_path) in ("merge", "rebase", "cherry-pick", "revert"):
-            raise GitError(
-                f"A {in_progress_operation(repo_path)} is in progress in this repository. Finish or abort it "
-                "before committing from CommitMaster."
-            )
 
-        tmp_dir = tempfile.mkdtemp(prefix="cm-index-")
-        env = hardened_env()
-        env["GIT_INDEX_FILE"] = os.path.join(tmp_dir, "index")
-        kw = dict(env=env, cancel=cancel, on_line=on_line, timeout=command_timeout)
-        try:
-            stage("staging", f"Staging {len(wanted)} selected file(s) in an isolated index")
-            read = _run(["git", "-C", repo_path, "read-tree", "HEAD"], **kw)
-            if read.returncode != 0:
-                _run(["git", "-C", repo_path, "read-tree", "--empty"], **kw)
-            add = _run(["git", "-C", repo_path, "add", "--"] + wanted, **kw)
-            if add.returncode != 0:
-                raise GitError((add.stderr or add.stdout or "git add failed").strip())
-            listed = _run(["git", "-C", repo_path, "-c", "core.quotepath=false", "diff", "--cached", "--name-only"], **kw)
-            if listed.returncode != 0:
-                raise GitError(listed.stderr.strip() or "could not list staged files")
-            staged = [line.strip('"').replace("\\", "/") for line in listed.stdout.splitlines() if line.strip()]
-            if sorted(staged) != sorted(wanted):
-                extra = sorted(set(staged) - set(wanted))
-                missing = sorted(set(wanted) - set(staged))
-                raise GitError(
-                    "Commit refused because the staged set did not match the preview. "
-                    f"extra={extra} missing={missing}"
-                )
-            stage("committing", "Creating the commit (repository hooks run now)")
-            # Hooks can legitimately take a while, so the idle timeout is generous.
-            commit = _run(
-                ["git", "-C", repo_path, "commit", "-m", text],
-                env=env, cancel=cancel, on_line=on_line,
-                timeout=max(command_timeout, 300), idle_timeout=120,
-            )
-            if commit.returncode != 0:
-                detail = clean_output(commit.stderr or commit.stdout) or "git commit failed"
-                raise GitError(detail)
-            summary_run = _run(["git", "-C", repo_path, "log", "-1", "--oneline"], timeout=30)
-            # Bring the real index in line with the new HEAD for the committed paths only.
-            _run(["git", "-C", repo_path, "add", "--"] + wanted, timeout=command_timeout, cancel=None)
-            return (summary_run.stdout or text).strip()
-        except subprocess.TimeoutExpired as exc:
-            kind = "stopped producing output" if getattr(exc, "hung", False) else "timed out"
-            sub = next((a for a in exc.cmd[1:] if a in ("read-tree", "add", "diff", "commit", "log")), "command")
-            raise GitError(
-                f"git {sub} {kind} while committing. A repository hook may be waiting for input. "
-                "Nothing was pushed and no work was discarded."
-            )
-        finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-    finally:
-        lock.release()
+def commit_series_authorized(
+    repo_path: str,
+    pairs: Sequence[Tuple[str, str]],
+    *,
+    confirmed: bool = False,
+    approval: Optional[Approval] = None,
+    origin: str = "user",
+    acknowledged_secret_paths: Collection[str] = (),
+    cancel: Optional[threading.Event] = None,
+    on_stage: Optional[Callable[[str, str], None]] = None,
+    on_line: Optional[Callable[[str, str], None]] = None,
+    lock_timeout: float = LOCK_WAIT_SECONDS,
+) -> Tuple[List[Tuple[str, str]], Dict[str, str]]:
+    """One commit per (path, message). Returns ([(path, sha)], {path: why it was left out}).
+
+    Same rules as ``commit_authorized``, applied per file: a blocked file is left out and
+    named, and the rest are committed.
+    """
+    pairs = [(p, (m or "").strip()) for p, m in pairs]
+    if confirmed or approval is not None:
+        for _path, text in pairs:
+            _check_message(text)
+    with _commit_job(repo_path, [p for p, _ in pairs], lambda: series_request(repo_path, pairs, origin=origin),
+                     confirmed=confirmed, approval=approval, lock_timeout=lock_timeout,
+                     cancel=cancel, on_stage=on_stage, on_line=on_line) as (job, granted):
+        problems = _refusals(job, granted, acknowledged_secret_paths)
+        job.drop(problems)
+        done, failed = job.commit_series(list(zip(job.wanted, (m for _, m in pairs))))
+        job.sync_index()
+        problems.update(failed)
+        return done, problems
 
 
 # ── push ──────────────────────────────────────────────────────────────────────
@@ -537,7 +655,9 @@ def push_authorized(
     token: str = "",
     remote_url: str = "",
     acknowledge_uncertain: bool = False,
-    timeout: int = 300,
+    approval: Optional[Approval] = None,
+    origin: str = "user",
+    timeout: int = 3600,            # a push that stops moving is ended by idle_timeout instead
     remote_name: str = "",
     cancel: Optional[threading.Event] = None,
     on_stage: Optional[Callable[[str, str], None]] = None,
@@ -545,13 +665,15 @@ def push_authorized(
     idle_timeout: Optional[float] = 90,
     lock_timeout: float = LOCK_WAIT_SECONDS,
 ) -> PushResult:
-    if not confirmed:
+    if not confirmed and approval is None:
         return PushResult("failed", "Push refused until the remote and branch are previewed and confirmed.", "not_confirmed")
+    try:
+        action_gateway.authorize(push_request(repo_path, remote, branch, remote_url, origin=origin),
+                                 approval, confirmed=confirmed)
+    except PermissionDenied as exc:
+        return PushResult("failed", str(exc), "not_confirmed")
     if _session_is_read_only():
         return PushResult("failed", "This session is read-only. Push refused.", "read_only")
-    blocked = _demo_blocks_remote(remote_url or remote)
-    if blocked:
-        return PushResult("failed", blocked, "demo")
     if not branch or branch == "HEAD":
         return PushResult(
             "failed",

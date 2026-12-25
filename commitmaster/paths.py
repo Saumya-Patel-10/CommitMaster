@@ -1,19 +1,15 @@
 """
 CommitMaster — Path Resolution & Persistent Storage Management.
 =================================================================
-Each product keeps its own database, config, and logs:
+CommitMaster is one app with one data folder:
 
-  user   %LOCALAPPDATA%\\CommitMaster
-  admin  %LOCALAPPDATA%\\CommitMaster-Admin
-  demo   %LOCALAPPDATA%\\CommitMaster-Demo
+  %LOCALAPPDATA%\\CommitMaster
 
-A workspace checkout that still contains commitmaster.db is not the runtime
-data directory. The user product may copy that database once into its own
-empty folder. Admin and demo never receive it.
+Older releases shipped separate admin and demo apps with their own folders
+(CommitMaster-Admin, CommitMaster-Demo). Those folders are never read.
 
-COMMITMASTER_DATA_DIR is a root. Each product uses a child folder named for
-that product, unless the path already ends in its own folder. A path that
-ends in another product's folder is refused.
+COMMITMASTER_DATA_DIR is a root; the app uses a CommitMaster child folder
+inside it unless the path already ends in CommitMaster.
 
 Persistent state is never read or written under PyInstaller's _MEIPASS.
 """
@@ -35,10 +31,6 @@ _USER_COPY_FILES = (
 )
 
 
-class DataDirectoryError(RuntimeError):
-    """Raised when a product is pointed at another product's data directory."""
-
-
 def get_app_dir() -> str:
     """
     Return the root application directory for read-only static assets (icons, images).
@@ -47,39 +39,19 @@ def get_app_dir() -> str:
     return getattr(sys, "_MEIPASS", _WORKSPACE_DIR)
 
 
-def _own_folder_name() -> str:
-    try:
-        from commitmaster import product as _product
-        return _product.data_dir_name()
-    except Exception:
-        return "CommitMaster"
+class DataDirectoryError(RuntimeError):
+    """Raised when the data folder override points at a retired product folder."""
 
 
-def _product_folder_names() -> dict:
-    try:
-        from commitmaster.product import DATA_DIR_NAMES
-        return dict(DATA_DIR_NAMES)
-    except Exception:
-        return {"user": "CommitMaster", "admin": "CommitMaster-Admin", "demo": "CommitMaster-Demo"}
+_RETIRED_FOLDERS = ("CommitMaster-Admin", "CommitMaster-Demo")
+_OWN_FOLDER = "CommitMaster"
 
 
-def _foreign_folder(path: str, own_name: str) -> str:
-    """Return another product's folder name when `path` points at that folder."""
-    base = os.path.basename(os.path.normpath(path))
-    for name in _product_folder_names().values():
-        if base == name and name != own_name:
-            return name
-    return ""
-
-
-def resolve_data_dir(env_dir: str, own_name: str) -> str:
-    """Map an override root onto this product's folder, or refuse a foreign one."""
-    foreign = _foreign_folder(env_dir, own_name)
-    if foreign:
-        raise DataDirectoryError(
-            f"This product stores data in {own_name} and refuses {foreign}."
-        )
+def resolve_data_dir(env_dir: str, own_name: str = _OWN_FOLDER) -> str:
+    """Map an override root onto the app's folder. Retired product folders are refused."""
     base = os.path.basename(os.path.normpath(env_dir))
+    if base in _RETIRED_FOLDERS:
+        raise DataDirectoryError(f"{base} belonged to a retired app; CommitMaster will not use it.")
     if base == own_name:
         return os.path.normpath(env_dir)
     return os.path.normpath(os.path.join(env_dir, own_name))
@@ -101,10 +73,9 @@ def _copy_user_workspace_once(dest: str) -> None:
 
 def get_data_dir() -> str:
     """
-    Return this product's persistent data directory.
-    Never returns _MEIPASS and never returns another product's folder.
+    Return the app's persistent data directory. Never returns _MEIPASS.
     """
-    own_name = _own_folder_name()
+    own_name = _OWN_FOLDER
     env_dir = os.getenv("COMMITMASTER_DATA_DIR", "").strip()
     if env_dir:
         dest = resolve_data_dir(env_dir, own_name)
@@ -116,7 +87,7 @@ def get_data_dir() -> str:
     os.makedirs(dest, exist_ok=True)
     # Frozen and packaged builds start empty. Source runs may seed the user
     # folder once from a workspace database that predates the split.
-    if own_name == "CommitMaster" and not getattr(sys, "frozen", False):
+    if not getattr(sys, "frozen", False):
         _copy_user_workspace_once(dest)
     return dest
 

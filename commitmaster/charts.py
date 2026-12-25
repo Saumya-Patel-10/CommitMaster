@@ -1,5 +1,4 @@
-"""Line charts (with data-point markers, hover tooltips, clickable legend) and the
-admin analytics builders shared by the Admin Portal and the unified Admin App."""
+"""Line charts (with data-point markers, hover tooltips, clickable legend) for the analytics page."""
 import tkinter as tk
 from typing import Any, Callable, Dict, List, Optional
 
@@ -279,80 +278,12 @@ def _totals(ts_now: Dict, ts_prev: Dict, key: str):
     return cur, pct
 
 
-def _split_periods(days: int):
-    """Fetch 2*days of data and split into (current, previous) series dicts."""
-    full = db.get_metrics_timeseries(days=days * 2)
-    cur = {"dates": full["dates"][days:], "series": {k: v[days:] for k, v in full["series"].items()}}
-    prev = {"dates": full["dates"][:days], "series": {k: v[:days] for k, v in full["series"].items()}}
-    return cur, prev
-
-
 def _section(parent, text: str, pady=(18, 8)) -> None:
     tk.Label(parent, text=text, font=FONTS["label_bold"], fg=COLORS["text_secondary"],
              bg=COLORS["bg_dark"]).pack(anchor="w", pady=pady)
 
 
-def _kpi_row(parent, ts, prev) -> None:
-    row = tk.Frame(parent, bg=COLORS["bg_dark"])
-    row.pack(fill="x")
-    specs = [
-        ("Sessions", "sessions", C_BLUE, False),
-        ("Commits", "commits", C_GREEN, False),
-        ("Vulnerabilities", "vulnerabilities", C_ORANGE, True),
-        ("Code errors", "errors", C_YELLOW, True),
-        ("Commit failures", "commit_failures", C_RED, True),
-        ("Push failures", "push_failures", C_PINK, True),
-    ]
-    for i, (label, key, color, invert) in enumerate(specs):
-        total, pct = _totals(ts, prev, key)
-        row.grid_columnconfigure(i, weight=1, uniform="kpi")
-        _kpi(row, label, total, color, pct, invert).grid(row=0, column=i, sticky="nsew", padx=4, pady=4)
-
-
-def _chart_grid(parent, ts, days: int, height: int = 230) -> None:
-    s = ts["series"]
-    d = ts["dates"]
-    sub = f"last {days} days"
-    grid = tk.Frame(parent, bg=COLORS["bg_dark"])
-    grid.pack(fill="x")
-    grid.grid_columnconfigure(0, weight=1, uniform="cg")
-    grid.grid_columnconfigure(1, weight=1, uniform="cg")
-    cards = [
-        chart_card(grid, "Usage", sub, d, [
-            {"name": "Sessions", "color": C_BLUE, "values": s["sessions"], "fill": True},
-            {"name": "Active users", "color": C_PURPLE, "values": s["active_users"]},
-            {"name": "Generated messages", "color": C_TEAL, "values": s["ai_generations"]},
-        ], height),
-        chart_card(grid, "Commit activity", sub, d, [
-            {"name": "Commits", "color": C_GREEN, "values": s["commits"], "fill": True},
-            {"name": "Files committed", "color": C_YELLOW, "values": s["files_committed"]},
-            {"name": "Pushes", "color": C_BLUE, "values": s["pushes"]},
-        ], height),
-        chart_card(grid, "Vulnerabilities & code issues detected", sub, d, [
-            {"name": "Vulnerabilities", "color": C_ORANGE, "values": s["vulnerabilities"], "fill": True},
-            {"name": "Errors", "color": C_RED, "values": s["errors"]},
-            {"name": "Warnings", "color": C_YELLOW, "values": s["warnings"]},
-            {"name": "Scans", "color": C_TEAL, "values": s["scans"]},
-        ], height),
-        chart_card(grid, "Failures", sub, d, [
-            {"name": "Commit failures", "color": C_RED, "values": s["commit_failures"], "fill": True},
-            {"name": "Push failures", "color": C_PINK, "values": s["push_failures"]},
-        ], height),
-    ]
-    for i, c in enumerate(cards):
-        c.grid(row=i // 2, column=i % 2, sticky="nsew", padx=4, pady=4)
-
-
 # ── Public builders ───────────────────────────────────────────────────────────
-
-def build_admin_overview(parent, days: int = 14) -> None:
-    """KPI tiles + the four line charts, for the admin dashboard page."""
-    ts, prev = _split_periods(days)
-    _section(parent, f"SYSTEM HEALTH — LAST {days} DAYS", (24, 8))
-    _kpi_row(parent, ts, prev)
-    _section(parent, "TRENDS", (14, 4))
-    _chart_grid(parent, ts, days, height=210)
-
 
 # ── Capitalio Aesthetic Components (Watermelon UI Inspired) ─────────────────
 CAPITALIO_EMERALD = "#10b981"
@@ -729,7 +660,7 @@ def render_capitalio_dashboard(parent, user_id: Optional[int] = None, days: int 
         for opt in (7, 14, 30, 90):
             active = opt == d
             b = tk.Button(btn_box, text=f"{opt}d", font=FONTS["caption"], relief="flat", bd=0, cursor="hand2",
-                          padx=14, pady=5, fg="white" if active else COLORS["text_secondary"],
+                          padx=14, pady=5, fg=COLORS["text_on_accent"] if active else COLORS["text_secondary"],
                           bg=COLORS["accent"] if active else COLORS["bg_card"],
                           command=lambda o=opt: _render(o))
             b.pack(side="left", padx=2)
@@ -1093,16 +1024,11 @@ def render_capitalio_dashboard(parent, user_id: Optional[int] = None, days: int 
                           padx=14, pady=8, command=_toggle_audit)
         t_btn.pack(anchor="w")
 
-        _security_table(audit_content)
+        _security_table(audit_content, user_id)
         _daily_table(audit_content, cur_ts)
 
     _render(days)
     return container
-
-
-def build_admin_analytics(parent, days: int = 30) -> None:
-    """Renders the Capitalio-styled full analytics dashboard for the Admin Portal."""
-    render_capitalio_dashboard(parent, user_id=None, days=days)
 
 
 def _table(parent, headers: List[tuple], rows: List[List[str]], empty: str) -> None:
@@ -1126,12 +1052,12 @@ def _table(parent, headers: List[tuple], rows: List[List[str]], empty: str) -> N
             tk.Frame(grid, height=1, bg=COLORS["border"]).grid(row=i, column=c, sticky="sew")
 
 
-def _security_table(parent) -> None:
+def _security_table(parent, user_id: Optional[int]) -> None:
     _section(parent, "RECENT SECURITY FINDINGS", (14, 4))
-    events = db.get_recent_security_events(limit=8)
-    rows = [[e["created_at"][:16], e.get("username") or "-", e.get("repo_name") or "-",
+    events = db.get_recent_security_events(user_id, limit=8)
+    rows = [[e["created_at"][:16], e.get("repo_name") or "-",
              str(e["files"]), str(e["security"]), str(e["errors"])] for e in events]
-    _table(parent, [("When (UTC)", 18), ("User", 14), ("Repository", 22), ("Files", 8), ("Vulnerabilities", 15),
+    _table(parent, [("When (UTC)", 18), ("Repository", 36), ("Files", 8), ("Vulnerabilities", 15),
                     ("Errors", 8)], rows, "No vulnerabilities detected so far.")
 
 

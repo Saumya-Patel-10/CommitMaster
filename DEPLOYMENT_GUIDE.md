@@ -33,14 +33,12 @@ When you downloaded CommitMaster on your second device, two things happened:
    - **Local Mode**: When `server_url` is left empty or when working offline, the app operates against local `commitmaster.db`.
 4. **Interactive In-App Server Settings**:
    - The Sign In window (`LoginWindow`) features a connection status badge (`🌐 Cloud: ...` or `💻 Local Offline Database`) and a **"⚙ Server Settings"** button.
-   - Users and admins can enter a Server URL, click **"🔌 Test Connection"**, and save changes on the fly.
-   - Advanced tab in **Settings** (`settings_ui.py`) also includes a Cloud Backend configuration section.
+   - Users can enter a Server URL, click **"🔌 Test Connection"**, and save changes on the fly.
 5. **Database Migration Script (`migrate_to_server.py`)**:
-   - Automatically migrates existing local accounts (such as `saumya.patel`) to your deployed cloud server.
+   - Automatically migrates existing local accounts to your deployed cloud server.
 6. **1-Click Cloud Deployment Configurations**:
    - `render.yaml` (Free Render Web Service blueprint)
-   - `railway.json` (1-click Railway deployment)
-   - `Procfile` & `Dockerfile`
+   - `Dockerfile` (any container host; mount a volume at `/data`)
    - `Launch_Server.bat` (1-click local/home network server launcher)
 
 ---
@@ -70,16 +68,7 @@ Render provides free cloud web service hosting:
 
 ---
 
-### Option B: Deploying on Railway.app
-
-1. Go to **[Railway.app](https://railway.app)**.
-2. Click **New Project** → **Deploy from GitHub repo** → select **CommitMaster**.
-3. Railway automatically detects `railway.json` and runs `gunicorn server:app`.
-4. In Railway project settings, generate a domain (e.g. `https://commitmaster-production.up.railway.app`).
-
----
-
-### Option C: Self-Hosting Locally or on Your Home PC / VPS
+### Option B: Self-Hosting Locally or on Your Home PC / VPS
 
 If you want to run the server on your primary PC:
 1. Double-click **`Launch_Server.bat`** (or run `python server.py`).
@@ -97,7 +86,7 @@ If you want to run the server on your primary PC:
 
 ## 4. 📦 Migrating Existing Local Accounts to the Server
 
-To push your existing admin account (`saumya.patel`) and user accounts from your local database to your deployed cloud server:
+To push your existing user accounts from your local database to your deployed cloud server:
 
 ```powershell
 # If using a cloud server:
@@ -111,8 +100,7 @@ Output:
 ```
 Target Server Online: CommitMaster Cloud Backend (v3.0)
 Found user account(s) to migrate:
-  • [ADMIN] saumya.patel (saumya.a.patel@gmail.com)
-  • [USER] notrealbutfr_yt (samual100806@gmail.com)
+  • [USER] <a-username> (<their-email>)
 SUCCESS: Successfully migrated user account(s)!
 ```
 
@@ -123,35 +111,33 @@ SUCCESS: Successfully migrated user account(s)!
 ### On Any Client Device:
 1. Download or clone CommitMaster on the second Windows PC.
 2. Run `pip install -r requirements.txt`.
-3. Launch the public user app with `python app.py`. That process has no Admin Portal. The private admin console is `python admin_app.py`, and the demo is `python demo_app.py`.
-4. On the **Sign In** screen of the user app, look at the footer:
+3. Launch CommitMaster with `python app.py`. There is one app for everyone.
+4. On the **Sign In** screen, look at the footer:
    - Click **"⚙ Server Settings"**.
    - Enter your Cloud Server URL: `https://your-commitmaster.onrender.com`.
    - Click **"🔌 Test Connection"** → Verify it shows `✔ Connected`.
    - Click **"💾 Save & Connect"**.
-5. **Sign in** with your account credentials (`saumya.patel`, etc.) OR click **"Create one"** to register a new account.
+5. **Sign in** with your account credentials OR click **"Create one"** to register a new account.
 6. The account is validated and stored on the central cloud server!
 
 > [!TIP]
 > **Pre-configuring for distributed users:**
-> You can also put `"server_url": "https://your-commitmaster.onrender.com"` directly inside `config.json` before building the user executable (`CommitMaster-User.exe`). Build the three executables separately, as described in `README.md`. The admin and demo packages are not the Store user package.
+> You can also put `"server_url": "https://your-commitmaster.onrender.com"` directly inside `config.json` before building the user executable (`CommitMaster-User.exe`). Build it as described in `README.md`.
 
 ---
 
-## 6. Administrator access is a separate program
+## 6. Administrator access
 
-The public user app does not open an admin portal and does not treat a username as an administrator. Administrative account controls run only in `admin_app.py` / `CommitMaster-Admin.exe`, which is a different process and a different package identity.
-
-Server admin routes require an admin-scoped session from `POST /api/admin/login` plus a TOTP code. Set `ADMIN_USERNAME`, `ADMIN_PASSWORD`, and `ADMIN_TOTP_SECRET` on the server host. They are not shipped inside the user executable. An impersonation session is separate from that admin session. This guide does not deploy the server or publish a desktop package.
-
----
-
-## 7. Tests
-
-From the repository root:
+The app has no administrator. Use the separate admin terminal:
 
 ```powershell
-python -m unittest discover -s tests -t .
+python admin_terminal.py --server https://your-server
 ```
 
-That command is the suite. This guide does not record a pass count. Clean-machine install, Start Menu launch, MSIX packaging, and Microsoft Store submission were not run for this revision.
+It asks for the server administrator's password and authenticator code, and keeps the session in memory only. Set `ADMIN_USERNAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` and `ADMIN_TOTP_SECRET` on the server host only. Without a server, `python admin_terminal.py` manages the accounts on this PC with its own username and password, which you choose the first time you run it.
+
+---
+
+## 7. Tests and packages
+
+See [Build, test and install](docs/BUILD_AND_TEST.md).

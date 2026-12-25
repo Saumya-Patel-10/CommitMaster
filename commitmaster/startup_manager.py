@@ -18,6 +18,8 @@ APP_NAME = "CommitMaster"
 
 def get_startup_command() -> str:
     """Return the exact command line to launch CommitMaster on Windows boot."""
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}"'
     app_py = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "app.py"))
     py_dir = os.path.dirname(sys.executable)
     # Check if pythonw.exe exists for silent/background window startup without console popup
@@ -26,8 +28,16 @@ def get_startup_command() -> str:
     return f'"{exe}" "{app_py}"'
 
 
+def is_supported() -> bool:
+    """A Store package cannot use the Run key: Windows gives it a private copy that is never read."""
+    from commitmaster import windows_integration
+    return not windows_integration.is_packaged_app()
+
+
 def is_auto_startup_enabled() -> bool:
     """Check if CommitMaster is set to launch at Windows startup."""
+    if not is_supported():
+        return False
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_PATH, 0, winreg.KEY_READ) as key:
             val, _ = winreg.QueryValueEx(key, APP_NAME)
@@ -41,6 +51,8 @@ def is_auto_startup_enabled() -> bool:
 
 def set_auto_startup(enable: bool) -> bool:
     """Enable or disable CommitMaster auto-startup via Windows registry."""
+    if not is_supported():
+        return False
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
             if enable:

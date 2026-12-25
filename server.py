@@ -6,13 +6,15 @@ and multi-device data synchronization for CommitMaster desktop clients.
 
 Deployment targets:
   - Render (Free 1-click web service via render.yaml or Dockerfile)
-  - Railway (1-click via railway.json)
-  - Fly.io / Heroku / AWS / VPS / Docker
+  - Any container host or VPS (Dockerfile)
   - Local PC / Private Network (python server.py)
 
-Supported Database backends:
-  - PostgreSQL / Supabase / Neon / Render Postgres (via DATABASE_URL environment variable)
-  - SQLite (default: server_commitmaster.db)
+Database backend:
+  - SQLite only, at SERVER_DB_PATH (default: server_commitmaster.db beside this file).
+    PostgreSQL is NOT supported; DATABASE_URL is ignored (a startup error is logged if set).
+  - Put SERVER_DB_PATH on persistent storage (a Docker volume or a Render persistent disk).
+    On hosts with an ephemeral filesystem (e.g. Render's Free plan) every deploy or restart
+    deletes all accounts and data. Run backup_server_db.py regularly.
 """
 
 import os
@@ -27,7 +29,6 @@ import logging
 import time
 import threading
 import fnmatch
-import ipaddress
 from functools import wraps
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, List, Any, Tuple
@@ -40,11 +41,6 @@ def _utcnow() -> datetime:
 
 from flask import Flask, request, jsonify, render_template_string, g
 
-try:
-    from commitmaster import tailscale_service
-except ImportError:
-    tailscale_service = None
-
 # Setup logging
 logging.basicConfig(
     level=logging.INFO,
@@ -53,10 +49,23 @@ logging.basicConfig(
 logger = logging.getLogger("commitmaster-server")
 
 app = Flask(__name__)
+# Refuse oversized bodies (Flask answers 413). Avatars are the largest legitimate payload.
+app.config["MAX_CONTENT_LENGTH"] = int(os.getenv("MAX_REQUEST_BYTES", str(2 * 1024 * 1024)))
+# Behind a hosting proxy (Render, Railway) every request arrives from the proxy's address,
+# so per-IP rate limits would lump all users together. Trust exactly the configured number
+# of proxy hops; with none configured, X-Forwarded-For is ignored and cannot be spoofed.
+_TRUSTED_PROXY_HOPS = int(os.getenv("TRUST_PROXY_HOPS", "0") or "0")
+if _TRUSTED_PROXY_HOPS > 0:
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=_TRUSTED_PROXY_HOPS, x_proto=_TRUSTED_PROXY_HOPS)
+
+MIN_PASSWORD_LENGTH = 8
+_EMAIL_RE = __import__("re").compile(r"^[^@\s]{1,64}@[^@\s]{1,255}\.[^@\s]{2,63}$")
+_USERNAME_RE = __import__("re").compile(r"^[A-Za-z0-9_.-]{3,32}$")
 
 # Allowed CORS origins
 ALLOWED_ORIGIN_PATTERNS = [
-    o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:*,http://127.0.0.1:*,https://localhost:*,https://127.0.0.1:*,http://100.*,https://100.*,http://*.ts.net,https://*.ts.net,app://*").split(",") if o.strip() and o.strip().lower() != "null"
+    o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", "http://localhost:*,http://127.0.0.1:*,https://localhost:*,https://127.0.0.1:*,app://*").split(",") if o.strip() and o.strip().lower() != "null"
 ]
 
 # Basic CORS headers helper
@@ -85,6 +94,17 @@ def add_cors_headers(response):
 SERVER_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_FILE = os.getenv("SERVER_DB_PATH", os.path.join(SERVER_DIR, "server_commitmaster.db"))
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+
+
+def _warn_about_storage() -> None:
+    """Say loudly when data is not where the operator probably thinks it is."""
+    if DATABASE_URL:
+        logger.error("DATABASE_URL is set, but this server only supports SQLite. DATABASE_URL is "
+                     "ignored; data is stored in the SQLite file at SERVER_DB_PATH.")
+    if os.getenv("RENDER") and not os.getenv("SERVER_DB_PATH"):
+        logger.error("Running on Render without SERVER_DB_PATH: the database lives in the app "
+                     "directory and is erased on every deploy or restart. Attach a persistent disk "
+                     "and point SERVER_DB_PATH at it (see render.yaml).")
 
 # Default admin credentials
 # Administrator identity comes only from the server environment. Nothing here is shipped as a client secret.
@@ -169,31 +189,58 @@ def clear_rate_failures(tracker: Dict[str, List[float]], key: str):
         tracker.pop(key, None)
 
 # Token & Secret Encryption Utilities
+_secret_box_instance = None
+
+
+def _secret_box():
+    """AES-256-GCM box. Key: SERVER_ENCRYPTION_KEY, else a random key file beside the DB."""
+    global _secret_box_instance
+    if _secret_box_instance is None:
+        from commitmaster.secret_box import SecretBox
+        if not os.getenv("SERVER_ENCRYPTION_KEY"):
+            logger.warning("SERVER_ENCRYPTION_KEY is not set; using a key file beside the database. "
+                           "Set it in production so secrets survive a disk reset together with the data.")
+        legacy = os.getenv("SERVER_ENCRYPTION_KEY") or f"{DEFAULT_ADMIN_USER}:cm_server_sec_key"
+        key_path = os.path.join(os.path.dirname(os.path.abspath(DB_FILE)), ".server_secret_key")
+        _secret_box_instance = SecretBox.from_env_or_file("SERVER_ENCRYPTION_KEY", key_path, legacy)
+    return _secret_box_instance
+
+
 def _encrypt_token(token: str) -> str:
-    """Encrypt sensitive token at rest."""
-    if not token or token.startswith("enc:"):
+    """Encrypt a secret at rest with AES-256-GCM (legacy ``enc:`` input is re-encrypted)."""
+    if not token:
         return token
-    try:
-        key_material = os.getenv("SERVER_ENCRYPTION_KEY") or f"{DEFAULT_ADMIN_USER}:cm_server_sec_key"
-        key_hash = hashlib.sha256(key_material.encode("utf-8")).digest()
-        token_bytes = token.encode("utf-8")
-        cipher_bytes = bytes([b ^ key_hash[i % len(key_hash)] for i, b in enumerate(token_bytes)])
-        return "enc:" + base64.b64encode(cipher_bytes).decode("ascii")
-    except Exception:
-        return token
+    return _secret_box().encrypt(token)
+
 
 def _decrypt_token(token: str) -> str:
-    """Decrypt sensitive token at rest."""
-    if not token or not token.startswith("enc:"):
+    """Decrypt a stored secret. Reads AES-GCM, legacy ``enc:`` and legacy plaintext values."""
+    if not token:
         return token
-    try:
-        key_material = os.getenv("SERVER_ENCRYPTION_KEY") or f"{DEFAULT_ADMIN_USER}:cm_server_sec_key"
-        key_hash = hashlib.sha256(key_material.encode("utf-8")).digest()
-        cipher_bytes = base64.b64decode(token[4:].encode("ascii"))
-        plain_bytes = bytes([b ^ key_hash[i % len(key_hash)] for i, b in enumerate(cipher_bytes)])
-        return plain_bytes.decode("utf-8")
-    except Exception:
-        return token
+    return _secret_box().decrypt(token)
+
+
+def migrate_encrypted_secrets(cur) -> int:
+    """Re-encrypt legacy XOR (``enc:``) and plaintext secrets with AES-256-GCM. Idempotent."""
+    from commitmaster.secret_box import PREFIX, ENCRYPTED_SECRET_QUERIES
+    box = None                            # created only if something needs migrating
+    changed = 0
+    for select_sql, update_sql in ENCRYPTED_SECRET_QUERIES:
+        try:
+            rows = cur.execute(select_sql).fetchall()
+        except sqlite3.Error:
+            continue
+        for row in rows:
+            if str(row[1]).startswith(PREFIX):
+                continue
+            box = box or _secret_box()
+            new_value = box.migrate(row[1])
+            if new_value is not None and new_value != row[1]:
+                cur.execute(update_sql, (new_value, row[0]))
+                changed += 1
+    if changed:
+        logger.info("Re-encrypted %d stored secret(s) with AES-256-GCM.", changed)
+    return changed
 
 # Password hashing utilities
 def hash_password(password: str) -> str:
@@ -226,7 +273,26 @@ def get_db():
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
+    # Track request connections so one that a failed request leaves open is closed at the
+    # end of the request. A leaked connection holds SQLite's write lock and blocks every
+    # later write (sign-ups, logins) until it is garbage-collected.
+    try:
+        from flask import has_request_context
+        if has_request_context():
+            g.setdefault("_db_conns", []).append(conn)
+    except Exception:
+        pass
     return conn
+
+
+@app.teardown_request
+def _close_request_connections(_exc=None):
+    for conn in g.pop("_db_conns", []):
+        try:
+            conn.rollback()
+            conn.close()
+        except Exception:
+            pass
 
 # ── Authentication & Authorization Middleware ────────────────────────────────
 def extract_auth_token() -> Optional[str]:
@@ -335,96 +401,6 @@ def _totp_secret() -> str:
     logger.info("Created an admin authenticator secret on the server host. It is not sent to desktop clients.")
     return generated
 
-_TAILNET_NETWORKS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
-
-
-def _env_flag(name: str) -> bool:
-    return os.getenv(name, "").strip().lower() in ("1", "true", "yes")
-
-
-def _is_tailnet_addr(addr: str) -> bool:
-    try:
-        ip = ipaddress.ip_address((addr or "").strip())
-    except ValueError:
-        return False
-    return any(ip in net for net in _TAILNET_NETWORKS)
-
-
-def _is_loopback_addr(addr: str) -> bool:
-    try:
-        return ipaddress.ip_address((addr or "").strip()).is_loopback
-    except ValueError:
-        return False
-
-
-def trusted_tailscale_identity(remote_addr: str, headers: Any) -> Optional[Dict[str, str]]:
-    """Return a Tailscale identity only when it is proven, never from a client's say-so.
-
-    Accepted proofs:
-      1. The TCP peer is a tailnet address and the local Tailscale daemon says who owns it
-         (`tailscale whois`). The peer address cannot be forged by an HTTP client.
-      2. The peer is loopback AND the operator enabled COMMITMASTER_TRUST_TAILSCALE_SERVE
-         (set automatically by --serve). `tailscale serve` strips client-supplied Tailscale-*
-         headers and sets its own, so they are trusted only on that hop. Any local process
-         can reach loopback, so this stays opt-in.
-      3. Loopback AND COMMITMASTER_TRUST_LOOPBACK_OWNER: the machine's own tailnet user.
-    Anything else (including an `X-Tailscale-Auth` or `Tailscale-User-Login` header on a
-    non-loopback connection) is ignored (SEC-01).
-    """
-    addr = (remote_addr or "").strip()
-    if not addr:
-        return None
-    if _is_tailnet_addr(addr):
-        info = tailscale_service.whois(addr) if tailscale_service else None
-        login = ((info or {}).get("login_name") or "").strip()
-        if not login:
-            return None
-        return {"login_name": login, "display_name": (info or {}).get("display_name") or "",
-                "hostname": (info or {}).get("hostname") or "", "source": "whois"}
-    if _is_loopback_addr(addr):
-        if _env_flag("COMMITMASTER_TRUST_TAILSCALE_SERVE"):
-            login = (headers.get("Tailscale-User-Login") or "").strip()
-            if login:
-                return {"login_name": login, "display_name": headers.get("Tailscale-User-Name", ""),
-                        "hostname": headers.get("Tailscale-User-Host", ""), "source": "serve-header"}
-        if _env_flag("COMMITMASTER_TRUST_LOOPBACK_OWNER") and tailscale_service:
-            owner = tailscale_service.get_tailnet_user()
-            if owner and owner.get("LoginName"):
-                return {"login_name": owner["LoginName"], "display_name": owner.get("DisplayName", ""),
-                        "hostname": tailscale_service.get_device_hostname() or "", "source": "loopback-owner"}
-    return None
-
-
-def get_user_from_tailscale_whois(remote_addr: str, headers: Any) -> Optional[Dict[str, Any]]:
-    """Active user mapped from a *proven* Tailscale identity. Never returns administrator rights."""
-    identity = trusted_tailscale_identity(remote_addr, headers)
-    if not identity:
-        return None
-    ts_user_login = identity["login_name"]
-    try:
-        conn = get_db()
-        cur = conn.cursor()
-        cur.execute("""
-            SELECT * FROM users
-            WHERE (LOWER(email) = LOWER(?) OR LOWER(username) = LOWER(?))
-              AND is_active = 1
-        """, (ts_user_login, ts_user_login))
-        row = cur.fetchone()
-        conn.close()
-        if row:
-            u_dict = dict(row)
-            u_dict.pop("password_hash", None)
-            # Network identity alone is never administrator authority (SEC-05): same downgrade
-            # get_current_user_from_token applies to non-admin sessions, and no stored secrets.
-            u_dict["role"] = "user"
-            u_dict["session_scope"] = "tailscale"
-            for secret_key in ("github_token", "openai_api_key", "claude_api_key", "gemini_api_key", "api_key"):
-                u_dict.pop(secret_key, None)
-            return u_dict
-    except Exception as exc:
-        logger.error(f"Error checking Tailscale user: {exc}")
-    return None
-
 def require_auth(admin_only: bool = False, allow_self_user_id: bool = True):
     """
     Decorator enforcing session authentication and row-level authorization.
@@ -437,9 +413,6 @@ def require_auth(admin_only: bool = False, allow_self_user_id: bool = True):
         def wrapper(*args, **kwargs):
             tok = extract_auth_token()
             user = get_current_user_from_token(tok)
-            if not user:
-                # Only a proven Tailscale identity may stand in for a missing/stale token (SEC-01).
-                user = get_user_from_tailscale_whois(request.remote_addr, request.headers)
             if not user:
                 return jsonify({"error": "Unauthorized: valid session token required."}), 401
 
@@ -656,41 +629,6 @@ def init_db():
     """)
     cur.execute("CREATE INDEX IF NOT EXISTS idx_server_security_questions_user_id ON user_security_questions(user_id)")
 
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS network_members (
-            id                INTEGER PRIMARY KEY AUTOINCREMENT,
-            tailscale_login   TEXT NOT NULL,
-            display_name      TEXT DEFAULT '',
-            node_hostname     TEXT DEFAULT '',
-            node_ip           TEXT DEFAULT '',
-            status            TEXT NOT NULL DEFAULT 'pending',
-            access_type       TEXT NOT NULL DEFAULT 'temporary',
-            expires_at        TEXT DEFAULT NULL,
-            approved_by       TEXT DEFAULT '',
-            invite_code       TEXT DEFAULT '',
-            user_id           INTEGER REFERENCES users(id) ON DELETE SET NULL,
-            created_at        TEXT NOT NULL DEFAULT (datetime('now')),
-            last_seen         TEXT DEFAULT (datetime('now')),
-            notes             TEXT DEFAULT ''
-        )
-    """)
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_network_members_login ON network_members(tailscale_login)")
-
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS network_invites (
-            id                INTEGER PRIMARY KEY AUTOINCREMENT,
-            invite_code       TEXT UNIQUE NOT NULL,
-            duration_hours    INTEGER NOT NULL DEFAULT 24,
-            expires_at        TEXT NOT NULL,
-            max_uses          INTEGER NOT NULL DEFAULT 1,
-            uses_count        INTEGER NOT NULL DEFAULT 0,
-            status            TEXT NOT NULL DEFAULT 'active',
-            created_by        TEXT DEFAULT '',
-            created_at        TEXT NOT NULL DEFAULT (datetime('now')),
-            notes             TEXT DEFAULT ''
-        )
-    """)
-
     # Ensure view alias for analytics_events pointing to app_events exists
     try:
         cur.execute("""
@@ -699,22 +637,6 @@ def init_db():
         """)
     except Exception:
         pass
-
-    # Ensure new columns on network_members if upgrading existing db
-    cur.execute("PRAGMA table_info(network_members)")
-    nm_cols = [c[1] for c in cur.fetchall()]
-    member_column_ddls = {
-        "access_type": "ALTER TABLE network_members ADD COLUMN access_type TEXT DEFAULT 'permanent'",
-        "expires_at": "ALTER TABLE network_members ADD COLUMN expires_at TEXT DEFAULT NULL",
-        "approved_by": "ALTER TABLE network_members ADD COLUMN approved_by TEXT DEFAULT ''",
-        "invite_code": "ALTER TABLE network_members ADD COLUMN invite_code TEXT DEFAULT ''",
-    }
-    for col, alter_sql in member_column_ddls.items():
-        if col not in nm_cols:
-            try:
-                cur.execute(alter_sql)
-            except Exception:
-                pass
 
     # Ensure avatar_image exists on users table
     cur.execute("PRAGMA table_info(users)")
@@ -768,11 +690,236 @@ def init_db():
             cur.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_hash, saumya_row["id"]))
         cur.execute("UPDATE users SET role = 'admin' WHERE username = ?", (DEFAULT_ADMIN_USER,))
 
+    migrate_encrypted_secrets(cur)
     conn.commit()
     conn.close()
 
 # Initialize DB on server load
+_warn_about_storage()
 init_db()
+
+# ── Versioned migrations (everything after the init_db baseline) ─────────────
+from commitmaster import sync_protocol
+from commitmaster.migrations import Migration, migrate as _migrate
+
+
+def _m2_sync_tables(cur):
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS sync_records (
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            kind       TEXT    NOT NULL,
+            record_id  TEXT    NOT NULL,
+            rev        INTEGER NOT NULL,
+            updated_at TEXT    NOT NULL,
+            device_id  TEXT    NOT NULL,
+            deleted    INTEGER NOT NULL DEFAULT 0,
+            payload    TEXT    NOT NULL,
+            PRIMARY KEY (user_id, kind, record_id)
+        )""")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_sync_records_rev ON sync_records (user_id, rev)")
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS sync_counters (
+            user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            rev     INTEGER NOT NULL
+        )""")
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS sync_requests (
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            idem_key   TEXT    NOT NULL,
+            response   TEXT    NOT NULL,
+            created_at TEXT    NOT NULL,
+            PRIMARY KEY (user_id, idem_key)
+        )""")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_commit_activity_user_time ON commit_activity (user_id, committed_at)")
+
+
+SERVER_MIGRATIONS = [Migration(2, "sync tables", _m2_sync_tables)]
+
+
+def run_migrations():
+    conn = get_db()
+    try:
+        applied = _migrate(conn, SERVER_MIGRATIONS)
+        if applied:
+            logger.info("Applied schema migrations: %s", applied)
+    finally:
+        conn.close()
+
+
+run_migrations()
+
+_IDEMPOTENCY_TTL_DAYS = 7
+
+
+def _apply_synced_side_effects(cur, user_id: int, change: dict) -> None:
+    """Keep the tables the existing endpoints read in step with synced records."""
+    payload = change["payload"]
+    if change["kind"] == "preference" and not change["deleted"]:
+        cur.execute("PRAGMA table_info(user_preferences)")
+        if change["record_id"] not in {c[1] for c in cur.fetchall()}:
+            return                     # synced for other devices; this server has no column for it
+        cur.execute("INSERT OR IGNORE INTO user_preferences (user_id) VALUES (?)", (user_id,))
+        cur.execute(f"UPDATE user_preferences SET {change['record_id']} = ? WHERE user_id = ?",
+                    (payload.get("value"), user_id))
+    elif change["kind"] == "commit":
+        status = str(payload.get("status") or "committed")[:20]
+        cur.execute("""
+            INSERT INTO commit_activity (user_id, repo_path, repo_name, commit_hash, commit_msg, files_count, status)
+            VALUES (?, '', ?, ?, ?, ?, ?)
+        """, (user_id, str(payload.get("repo_name") or "")[:200], str(payload.get("commit_hash") or "")[:64],
+              str(payload.get("message") or "")[:2000], max(0, int(payload.get("files_count") or 0)), status))
+        if status == "committed":
+            today = _utcnow().strftime("%Y-%m-%d")
+            cur.execute("""
+                INSERT INTO app_usage (user_id, date, sessions, commits_made) VALUES (?, ?, 0, 1)
+                ON CONFLICT(user_id, date) DO UPDATE SET commits_made = commits_made + 1
+            """, (user_id, today))
+
+
+@app.route("/api/sync/push", methods=["POST"])
+@require_auth(allow_self_user_id=False)
+def sync_push():
+    """Store a batch of changes. Safe to retry: the same idempotency key returns the first answer."""
+    user_id = g.current_user["id"]
+    data = request.get_json(force=True, silent=True) or {}
+    idem = str(data.get("idempotency_key") or "")
+    device_id = str(data.get("device_id") or "")
+    changes = data.get("changes")
+    if not (8 <= len(idem) <= 128) or not (1 <= len(device_id) <= 64) or not isinstance(changes, list):
+        return jsonify({"error": "idempotency_key, device_id and changes are required."}), 400
+    if len(changes) > sync_protocol.MAX_BATCH:
+        return jsonify({"error": f"At most {sync_protocol.MAX_BATCH} changes per request."}), 400
+    try:
+        clean = [sync_protocol.validate_change(c) for c in changes]
+    except sync_protocol.SyncError as exc:
+        return jsonify({"error": f"Change refused: {exc}"}), 400
+
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        cur.execute("BEGIN IMMEDIATE")
+        cur.execute("SELECT response FROM sync_requests WHERE user_id = ? AND idem_key = ?", (user_id, idem))
+        seen = cur.fetchone()
+        if seen:
+            conn.rollback()
+            return jsonify(json.loads(seen["response"]))
+        cur.execute("SELECT rev FROM sync_counters WHERE user_id = ?", (user_id,))
+        row = cur.fetchone()
+        rev = int(row["rev"]) if row else 0
+        applied, skipped = [], []
+        for change in clean:
+            cur.execute("SELECT updated_at, device_id FROM sync_records WHERE user_id = ? AND kind = ? AND record_id = ?",
+                        (user_id, change["kind"], change["record_id"]))
+            existing = cur.fetchone()
+            if existing and (change["kind"] in sync_protocol.APPEND_ONLY or not sync_protocol.wins(
+                    (change["updated_at"], device_id), (existing["updated_at"], existing["device_id"]))):
+                skipped.append(change["record_id"])
+                continue
+            rev += 1
+            cur.execute("""
+                INSERT INTO sync_records (user_id, kind, record_id, rev, updated_at, device_id, deleted, payload)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, kind, record_id) DO UPDATE SET rev = excluded.rev,
+                    updated_at = excluded.updated_at, device_id = excluded.device_id,
+                    deleted = excluded.deleted, payload = excluded.payload
+            """, (user_id, change["kind"], change["record_id"], rev, change["updated_at"], device_id,
+                  1 if change["deleted"] else 0, json.dumps(change["payload"], separators=(",", ":"))))
+            _apply_synced_side_effects(cur, user_id, change)
+            applied.append(change["record_id"])
+        cur.execute("""
+            INSERT INTO sync_counters (user_id, rev) VALUES (?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET rev = excluded.rev
+        """, (user_id, rev))
+        response = {"ok": True, "applied": applied, "skipped": skipped, "rev": rev}
+        cur.execute("INSERT INTO sync_requests (user_id, idem_key, response, created_at) VALUES (?, ?, ?, ?)",
+                    (user_id, idem, json.dumps(response), _utcnow().strftime("%Y-%m-%d %H:%M:%S")))
+        cutoff = (_utcnow() - timedelta(days=_IDEMPOTENCY_TTL_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+        cur.execute("DELETE FROM sync_requests WHERE user_id = ? AND created_at < ?", (user_id, cutoff))
+        conn.commit()
+        return jsonify(response)
+    except Exception:
+        conn.rollback()
+        logger.exception("sync push failed")
+        return jsonify({"error": "Sync failed on the server. Nothing was stored; retry later."}), 500
+    finally:
+        conn.close()
+
+
+@app.route("/api/sync/pull", methods=["GET"])
+@require_auth(allow_self_user_id=False)
+def sync_pull():
+    """Changes after ``since`` (a revision number), oldest first, one page at a time."""
+    user_id = g.current_user["id"]
+    try:
+        since = max(0, int(request.args.get("since", 0)))
+        limit = min(sync_protocol.MAX_PAGE, max(1, int(request.args.get("limit", sync_protocol.MAX_PAGE))))
+    except (TypeError, ValueError):
+        return jsonify({"error": "since and limit must be numbers."}), 400
+    conn = get_db()
+    try:
+        rows = conn.execute("""
+            SELECT kind, record_id, rev, updated_at, device_id, deleted, payload FROM sync_records
+            WHERE user_id = ? AND rev > ? ORDER BY rev LIMIT ?
+        """, (user_id, since, limit + 1)).fetchall()
+    finally:
+        conn.close()
+    more = len(rows) > limit
+    rows = rows[:limit]
+    changes = [{"kind": r["kind"], "record_id": r["record_id"], "rev": r["rev"], "updated_at": r["updated_at"],
+                "device_id": r["device_id"], "deleted": bool(r["deleted"]), "payload": json.loads(r["payload"])}
+               for r in rows]
+    return jsonify({"changes": changes, "next": changes[-1]["rev"] if changes else since, "has_more": more,
+                    "protocol": sync_protocol.PROTOCOL_VERSION})
+
+
+@app.route("/api/account/export", methods=["GET"])
+@require_auth(allow_self_user_id=False)
+def account_export():
+    """Everything the server holds for the signed-in account, minus hashes and secrets."""
+    user_id = g.current_user["id"]
+    conn = get_db()
+    try:
+        user = dict(conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone() or {})
+        for k in ("password_hash", "totp_secret"):
+            user.pop(k, None)
+        prefs = dict(conn.execute("SELECT * FROM user_preferences WHERE user_id = ?", (user_id,)).fetchone() or {})
+        for k in ("openai_api_key", "claude_api_key", "gemini_api_key"):
+            if prefs.get(k):
+                prefs[k] = "(stored, not exported)"
+        commits = [dict(r) for r in conn.execute(
+            "SELECT repo_name, commit_hash, commit_msg, files_count, status, committed_at FROM commit_activity "
+            "WHERE user_id = ? ORDER BY id", (user_id,))]
+        repos = [dict(r) for r in conn.execute(
+            "SELECT * FROM watched_repositories WHERE user_id = ?", (user_id,))]
+        records = [{"kind": r["kind"], "record_id": r["record_id"], "updated_at": r["updated_at"],
+                    "deleted": bool(r["deleted"]), "payload": json.loads(r["payload"])}
+                   for r in conn.execute("SELECT * FROM sync_records WHERE user_id = ? ORDER BY rev", (user_id,))]
+    finally:
+        conn.close()
+    return jsonify({"exported_at": _utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"), "user": user, "preferences": prefs,
+                    "commits": commits, "watched_repositories": repos, "synced_records": records})
+
+
+@app.route("/api/account", methods=["DELETE"])
+@require_auth(allow_self_user_id=False)
+def account_delete():
+    """Delete the signed-in account and all its data. Needs the current password."""
+    user = g.current_user
+    if user.get("session_impersonator_id"):
+        return jsonify({"error": "An impersonation session cannot delete the account."}), 403
+    if user.get("username") == DEFAULT_ADMIN_USER and DEFAULT_ADMIN_USER:
+        return jsonify({"error": "The primary administrator account cannot be deleted."}), 400
+    data = request.get_json(force=True, silent=True) or {}
+    conn = get_db()
+    try:
+        row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (user["id"],)).fetchone()
+        if not row or not verify_password(str(data.get("password") or ""), row["password_hash"]):
+            return jsonify({"error": "Current password is incorrect."}), 403
+        conn.execute("DELETE FROM users WHERE id = ?", (user["id"],))   # every user table cascades
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({"ok": True, "deleted": True})
 
 # ── Home Web Dashboard ────────────────────────────────────────────────────────
 LANDING_HTML = """
@@ -993,484 +1140,15 @@ def health():
         cur.execute("SELECT 1")
         conn.close()
 
-        ts_info = {}
-        if tailscale_service and tailscale_service.is_tailscale_installed():
-            ts_info = {
-                "active": tailscale_service.is_tailnet_connected(),
-                "ip": tailscale_service.get_tailscale_ip(),
-                "magic_dns": tailscale_service.get_magic_dns_name(),
-                "hostname": tailscale_service.get_device_hostname(),
-            }
-
         return jsonify({
             "status": "ok",
             "version": "3.0",
             "service": "CommitMaster-Server",
             "environment": environment_name(),
-            "tailscale": ts_info,
             "timestamp": _utcnow().isoformat()
         })
     except Exception:
         return jsonify({"status": "error", "message": "Service unavailable."}), 500
-
-# ── Tailscale Mesh & Identity Endpoints ───────────────────────────────────────
-@app.route("/api/auth/tailscale", methods=["GET", "POST"])
-def auth_tailscale():
-    """
-    Authenticate a client via Tailscale Whois or Tailscale Serve headers.
-    Enables passwordless zero-friction sign-in over the private WireGuard mesh.
-    """
-    client_ip = request.remote_addr or ""
-
-    # Identity comes only from a proven source (see trusted_tailscale_identity); a
-    # Tailscale-User-Login header sent by an arbitrary client proves nothing (SEC-01).
-    identity = trusted_tailscale_identity(client_ip, request.headers)
-    ts_user_login = identity["login_name"] if identity else None
-    ts_user_name = (identity or {}).get("display_name", "")
-    ts_node_name = (identity or {}).get("hostname", "")
-
-    if not ts_user_login:
-        return jsonify({
-            "error": "Tailscale identity could not be verified for this connection.",
-            "client_ip": client_ip,
-            "hint": "Ensure your device is connected to the same Tailnet."
-        }), 403
-
-    conn = get_db()
-    conn.row_factory = sqlite3.Row
-    cur = conn.cursor()
-
-    cur.execute("""
-        SELECT * FROM users
-        WHERE LOWER(email) = LOWER(?) OR LOWER(username) = LOWER(?)
-    """, (ts_user_login, ts_user_login))
-    row = cur.fetchone()
-
-    is_admin = (ts_user_login.strip().lower() == DEFAULT_ADMIN_EMAIL.lower())
-
-    if is_admin:
-        # Sole authoritative administrator
-        cur.execute("SELECT * FROM users WHERE role = 'admin' OR LOWER(email) = LOWER(?) LIMIT 1", (DEFAULT_ADMIN_EMAIL,))
-        row = cur.fetchone()
-        if not row:
-            pw_hash = hash_password(DEFAULT_ADMIN_PASS)
-            cur.execute("""
-                INSERT INTO users (username, email, full_name, password_hash, role, is_active, is_verified)
-                VALUES (?, ?, ?, ?, 'admin', 1, 1)
-            """, (DEFAULT_ADMIN_USER, DEFAULT_ADMIN_EMAIL, DEFAULT_ADMIN_FULL_NAME, pw_hash))
-            conn.commit()
-            cur.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,))
-            row = cur.fetchone()
-    else:
-        # Non-admin user: network access is private and requires approval or temporary invite
-        cur.execute("""
-            SELECT * FROM network_members
-            WHERE LOWER(tailscale_login) = LOWER(?) OR (node_ip = ? AND node_ip != '')
-        """, (ts_user_login, client_ip))
-        nm = cur.fetchone()
-        if not nm or nm["status"] != "approved":
-            status_text = nm["status"] if nm else "unregistered"
-            conn.close()
-            return jsonify({
-                "error": f"CommitMaster network is private. Access is currently {status_text}. Approval from administrator ({DEFAULT_ADMIN_EMAIL}) is required.",
-                "status": status_text,
-                "admin": DEFAULT_ADMIN_EMAIL
-            }), 403
-
-        # Check temporary expiration
-        if nm.get("access_type") == "temporary" and nm.get("expires_at"):
-            try:
-                exp_dt = datetime.strptime(nm["expires_at"], "%Y-%m-%d %H:%M:%S")
-                if _utcnow() > exp_dt:
-                    cur.execute("UPDATE network_members SET status = 'expired' WHERE id = ?", (nm["id"],))
-                    conn.commit()
-                    conn.close()
-                    return jsonify({
-                        "error": f"Your temporary network access period has expired. Please contact {DEFAULT_ADMIN_EMAIL} for renewal.",
-                        "status": "expired",
-                        "admin": DEFAULT_ADMIN_EMAIL
-                    }), 403
-            except Exception:
-                pass
-
-        if not row:
-            username = ts_user_login.split("@")[0]
-            display_name = ts_user_name or username
-            pwd_hash = hash_password(secrets.token_hex(16))
-            cur.execute("""
-                INSERT INTO users (username, email, full_name, password_hash, role, is_active, is_verified)
-                VALUES (?, ?, ?, ?, 'user', 1, 1)
-            """, (username, ts_user_login, display_name, pwd_hash))
-            conn.commit()
-            cur.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,))
-            row = cur.fetchone()
-
-    user_dict = dict(row)
-    user_dict.pop("password_hash", None)
-    user_dict["role"] = "user"
-
-    tok, expires = insert_session(cur, user_dict["id"], scope="user", hours=24 * 30)
-
-    cur.execute("UPDATE users SET last_login = datetime('now') WHERE id = ?", (user_dict["id"],))
-    conn.commit()
-    conn.close()
-
-    return jsonify({
-        "ok": True,
-        "token": tok,
-        "user": user_dict,
-        "tailscale": {
-            "node": ts_node_name,
-            "login": ts_user_login,
-            "ip": client_ip,
-        }
-    })
-
-@app.route("/api/admin/tailscale/fleet", methods=["GET"])
-@require_auth(admin_only=True)
-def admin_tailscale_fleet():
-    """Return status of all Tailnet peer devices for the Admin App."""
-    if not tailscale_service or not tailscale_service.is_tailscale_installed():
-        return jsonify({"installed": False, "peers": [], "self": None})
-
-    status = tailscale_service.get_tailscale_status(force_refresh=True) or {}
-    self_info = status.get("Self", {})
-    peers = tailscale_service.get_tailnet_peers()
-    user = tailscale_service.get_tailnet_user()
-
-    # Query registered network members from central database
-    conn = get_db()
-    db_members = conn.execute("""
-        SELECT nm.*, u.username, u.full_name,
-               (SELECT COUNT(*) FROM commit_activity WHERE user_id = nm.user_id) as commits_count
-        FROM network_members nm
-        LEFT JOIN users u ON nm.user_id = u.id
-        ORDER BY nm.last_seen DESC
-    """).fetchall()
-    conn.close()
-
-    return jsonify({
-        "installed": True,
-        "connected": tailscale_service.is_tailnet_connected(),
-        "tailnet_user": user,
-        "self": {
-            "hostname": self_info.get("HostName"),
-            "ip": tailscale_service.get_tailscale_ip(),
-            "dns_name": tailscale_service.get_magic_dns_name(),
-            "os": self_info.get("OS"),
-            "online": self_info.get("Online", False)
-        },
-        "peers": peers,
-        "ai_nodes": tailscale_service.discover_tailnet_ai_nodes(),
-        "network_members": [dict(m) for m in db_members]
-    })
-
-# ── Private Network & Team Sync Endpoints ─────────────────────────────────────
-@app.route("/api/network/join", methods=["POST"])
-def network_join():
-    """
-    Register a client or team member node into the private Tailnet mesh.
-    Saves node metadata, associates with user account, and returns hub connection status.
-    """
-    data = request.get_json(force=True, silent=True) or {}
-    client_ip = request.remote_addr or ""
-    
-    node_hostname = str(data.get("node_hostname", "")).strip()[:200]
-    display_name = str(data.get("display_name", "")).strip()[:200]
-    requested_username = str(data.get("username", "")).strip()[:64]
-    invite_code = str(data.get("invite_code") or "").strip().upper()
-
-    # The caller's identity is whatever we can prove about the connection, not what the body
-    # claims. A claimed `tailscale_login` of the administrator's email used to be auto-approved
-    # as a permanent admin member (SEC-02). The claim is now only a display hint.
-    identity = trusted_tailscale_identity(client_ip, request.headers)
-    verified = bool(identity)
-    if identity:
-        ts_login = identity["login_name"]
-        display_name = display_name or identity.get("display_name", "")
-        node_hostname = node_hostname or identity.get("hostname", "")
-    else:
-        ts_login = f"node-{secrets.token_hex(4)}@tailnet.local"
-    # The node address is the peer address we observed, never a client-supplied value.
-    node_ip = client_ip
-
-    conn = get_db()
-    cur = conn.cursor()
-
-    is_admin_user = verified and (ts_login.lower() == DEFAULT_ADMIN_EMAIL.lower())
-    initial_status = "pending"
-    access_type = "temporary"
-    expires_at = None
-
-    if is_admin_user:
-        initial_status = "approved"
-        access_type = "permanent"
-    elif invite_code:
-        cur.execute("""
-            SELECT * FROM network_invites
-            WHERE UPPER(invite_code) = ? AND status = 'active'
-        """, (invite_code,))
-        inv = cur.fetchone()
-        if inv:
-            try:
-                exp_dt = datetime.strptime(inv["expires_at"], "%Y-%m-%d %H:%M:%S")
-                if _utcnow() <= exp_dt:
-                    initial_status = "approved"
-                    access_type = "temporary"
-                    expires_at = (_utcnow() + timedelta(hours=inv["duration_hours"])).strftime("%Y-%m-%d %H:%M:%S")
-                    new_uses = inv["uses_count"] + 1
-                    new_st = "used" if new_uses >= inv["max_uses"] else "active"
-                    cur.execute("UPDATE network_invites SET uses_count = ?, status = ? WHERE id = ?", (new_uses, new_st, inv["id"]))
-            except Exception:
-                pass
-
-    # Look for or create corresponding user in users table
-    cur.execute("SELECT id, username, email, role FROM users WHERE LOWER(email) = LOWER(?)", (ts_login,))
-    user_row = cur.fetchone()
-    
-    user_id = None
-    if user_row and not verified:
-        # An unverified caller must not be linked to a real account (it could be anyone's).
-        user_row = None
-    if user_row:
-        user_id = user_row["id"]
-    elif not verified:
-        user_id = None  # anonymous request stays a pending node; no account is created for it
-    else:
-        # Create standard user profile for friend
-        uname = requested_username or ts_login.split("@")[0].replace(".", "_")
-        cur.execute("SELECT id FROM users WHERE LOWER(username) = LOWER(?)", (uname,))
-        if cur.fetchone():
-            uname = f"{uname}_{secrets.token_hex(2)}"
-        
-        pwd_hash = hash_password(secrets.token_hex(16))
-        u_role = "admin" if is_admin_user else "user"
-        cur.execute("""
-            INSERT INTO users (username, email, full_name, password_hash, role, is_active)
-            VALUES (?, ?, ?, ?, ?, 1)
-        """, (uname, ts_login, display_name or uname, pwd_hash, u_role))
-        user_id = cur.lastrowid
-        cur.execute("INSERT OR IGNORE INTO user_preferences (user_id) VALUES (?)", (user_id,))
-
-    # Upsert network_members entry
-    # Rows are matched by the proven login only. Matching on IP let a request from a shared or
-    # loopback address update (and approve) somebody else's row.
-    cur.execute("SELECT * FROM network_members WHERE LOWER(tailscale_login) = LOWER(?)", (ts_login,))
-    member_row = cur.fetchone()
-
-    if member_row:
-        # If already approved or redeeming invite, update access
-        if is_admin_user:
-            final_status = "approved"
-            final_access = "permanent"
-            final_expires = None
-        elif invite_code and initial_status == "approved":
-            final_status = "approved"
-            final_access = "temporary"
-            final_expires = expires_at
-        else:
-            final_status = member_row["status"]
-            final_access = member_row["access_type"] or "temporary"
-            final_expires = member_row["expires_at"]
-
-        cur.execute("""
-            UPDATE network_members
-            SET display_name = COALESCE(NULLIF(?, ''), display_name),
-                node_hostname = COALESCE(NULLIF(?, ''), node_hostname),
-                node_ip = COALESCE(NULLIF(?, ''), node_ip),
-                last_seen = datetime('now'),
-                user_id = COALESCE(?, user_id),
-                status = ?,
-                access_type = ?,
-                expires_at = ?
-            WHERE id = ?
-        """, (display_name, node_hostname, node_ip, user_id, final_status, final_access, final_expires, member_row["id"]))
-        member_id = member_row["id"]
-    else:
-        cur.execute("""
-            INSERT INTO network_members (tailscale_login, display_name, node_hostname, node_ip, status, access_type, expires_at, approved_by, invite_code, user_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (ts_login, display_name or ts_login, node_hostname, node_ip, initial_status, access_type, expires_at, DEFAULT_ADMIN_EMAIL, invite_code, user_id))
-        member_id = cur.lastrowid
-        final_status = initial_status
-        final_access = access_type
-        final_expires = expires_at
-
-    conn.commit()
-    conn.close()
-
-    hub_ip = tailscale_service.get_tailscale_ip() if tailscale_service else ""
-    magic_dns = tailscale_service.get_magic_dns_name() if tailscale_service else ""
-
-    is_approved = (final_status == "approved")
-    msg = (f"Successfully connected to CommitMaster private Tailnet. Access: {final_access.upper()} (Valid until: {final_expires or 'Permanent'})."
-           if is_approved else
-           f"Connection registered. This private network requires approval from administrator ({DEFAULT_ADMIN_EMAIL}).")
-
-    return jsonify({
-        "ok": is_approved,
-        "message": msg,
-        "member_id": member_id,
-        "user_id": user_id,
-        "status": final_status,
-        "access_type": final_access,
-        "expires_at": final_expires,
-        "admin": DEFAULT_ADMIN_EMAIL,
-        "hub": {
-            "service": "CommitMaster-Server",
-            "tailscale_ip": hub_ip,
-            "magic_dns": magic_dns,
-            "server_port": 8000
-        }
-    }), (200 if is_approved else 202)
-
-@app.route("/api/network/members", methods=["GET"])
-def get_network_members():
-    """
-    List registered nodes on the CommitMaster Tailnet.
-    Admin gets full details; non-admins get sanitized member presence with admin email masked.
-    """
-    tok = extract_auth_token()
-    current_user = get_current_user_from_token(tok)
-    if not current_user:
-        current_user = get_user_from_tailscale_whois(request.remote_addr, request.headers)
-    
-    is_admin = bool(current_user and current_user.get("role") == "admin")
-
-    conn = get_db()
-    rows = conn.execute("""
-        SELECT nm.*, u.username, u.role as user_role,
-               (SELECT COUNT(*) FROM commit_activity WHERE user_id = nm.user_id) as commits_count
-        FROM network_members nm
-        LEFT JOIN users u ON nm.user_id = u.id
-        ORDER BY nm.last_seen DESC
-    """).fetchall()
-    conn.close()
-
-    result = []
-    for r in rows:
-        d = dict(r)
-        if not is_admin and d.get("user_role") == "admin":
-            d["tailscale_login"] = mask_admin_email(d.get("tailscale_login", ""))
-        result.append(d)
-
-    return jsonify({"members": result, "count": len(result)})
-
-@app.route("/api/network/members/<int:member_id>/status", methods=["POST"])
-@require_auth(admin_only=True)
-def update_network_member_status(member_id):
-    """Admin endpoint to approve, suspend, or revoke a node."""
-    data = request.get_json(force=True, silent=True) or {}
-    new_status = data.get("status", "approved")
-    if new_status not in ("approved", "pending", "revoked"):
-        return jsonify({"error": "Invalid status. Must be approved, pending, or revoked."}), 400
-
-    conn = get_db()
-    cur = conn.cursor()
-    cur.execute("UPDATE network_members SET status = ? WHERE id = ?", (new_status, member_id))
-    conn.commit()
-    conn.close()
-    return jsonify({"ok": True, "member_id": member_id, "status": new_status})
-
-@app.route("/api/network/members/<int:member_id>/access", methods=["POST"])
-@require_auth(admin_only=True)
-def update_network_member_access(member_id):
-    """
-    Admin endpoint to grant permanent or temporary access, or revoke access:
-    Payload:
-      {
-        "status": "approved" | "revoked" | "pending",
-        "access_type": "permanent" | "temporary",
-        "duration_hours": 24  (required if temporary)
-      }
-    """
-    data = request.get_json(force=True, silent=True) or {}
-    status = data.get("status", "approved")
-    access_type = data.get("access_type", "permanent")
-    duration_hours = int(data.get("duration_hours") or 24)
-
-    expires_at = None
-    if status == "approved":
-        if access_type == "temporary":
-            expires_at = (_utcnow() + timedelta(hours=duration_hours)).strftime("%Y-%m-%d %H:%M:%S")
-        else:
-            access_type = "permanent"
-            expires_at = None
-    elif status == "revoked":
-        access_type = "revoked"
-        expires_at = None
-
-    conn = get_db()
-    cur = conn.cursor()
-    cur.execute("""
-        UPDATE network_members
-        SET status = ?, access_type = ?, expires_at = ?, approved_by = ?
-        WHERE id = ?
-    """, (status, access_type, expires_at, DEFAULT_ADMIN_EMAIL, member_id))
-    conn.commit()
-    conn.close()
-
-    return jsonify({
-        "ok": True,
-        "member_id": member_id,
-        "status": status,
-        "access_type": access_type,
-        "expires_at": expires_at,
-        "approved_by": DEFAULT_ADMIN_EMAIL
-    })
-
-@app.route("/api/network/invites", methods=["GET", "POST"])
-@require_auth(admin_only=True)
-def manage_network_invites():
-    """Admin endpoint to create and list temporary guest passes."""
-    conn = get_db()
-    cur = conn.cursor()
-    if request.method == "POST":
-        data = request.get_json(force=True, silent=True) or {}
-        duration_hours = int(data.get("duration_hours") or 24)
-        max_uses = int(data.get("max_uses") or 1)
-        notes = (data.get("notes") or "").strip()
-
-        invite_code = f"CM-PASS-{secrets.token_hex(4).upper()}"
-        invite_validity_days = int(data.get("validity_days") or 7)
-        invite_expiration = (_utcnow() + timedelta(days=invite_validity_days)).strftime("%Y-%m-%d %H:%M:%S")
-
-        cur.execute("""
-            INSERT INTO network_invites (invite_code, duration_hours, expires_at, max_uses, uses_count, status, created_by, notes)
-            VALUES (?, ?, ?, ?, 0, 'active', ?, ?)
-        """, (invite_code, duration_hours, invite_expiration, max_uses, DEFAULT_ADMIN_EMAIL, notes))
-        conn.commit()
-        inv_id = cur.lastrowid
-        conn.close()
-
-        return jsonify({
-            "ok": True,
-            "invite": {
-                "id": inv_id,
-                "invite_code": invite_code,
-                "duration_hours": duration_hours,
-                "expires_at": invite_expiration,
-                "max_uses": max_uses,
-                "status": "active",
-                "notes": notes
-            }
-        }), 201
-
-    # GET: return all invites
-    rows = cur.execute("SELECT * FROM network_invites ORDER BY created_at DESC LIMIT 100").fetchall()
-    conn.close()
-    return jsonify({"invites": [dict(r) for r in rows]})
-
-@app.route("/api/network/invites/<int:invite_id>", methods=["DELETE"])
-@require_auth(admin_only=True)
-def revoke_network_invite(invite_id):
-    """Admin endpoint to immediately revoke a temporary invite pass."""
-    conn = get_db()
-    cur = conn.cursor()
-    cur.execute("UPDATE network_invites SET status = 'revoked' WHERE id = ?", (invite_id,))
-    conn.commit()
-    conn.close()
-    return jsonify({"ok": True, "message": "Temporary invite pass revoked."})
 
 # ── Authentication Endpoints ──────────────────────────────────────────────────
 @app.route("/api/auth/check", methods=["POST"])
@@ -1518,9 +1196,20 @@ def auth_register():
 
     if not username or not email or not password:
         return jsonify({"error": "Username, email, and password are required."}), 400
+    if not _USERNAME_RE.match(username):
+        return jsonify({"error": "Username must be 3-32 letters, digits, '.', '_' or '-'."}), 400
+    if not _EMAIL_RE.match(email):
+        return jsonify({"error": "Enter a valid email address."}), 400
+    if len(password) < MIN_PASSWORD_LENGTH:
+        return jsonify({"error": f"Password must be at least {MIN_PASSWORD_LENGTH} characters."}), 400
+    if not isinstance(avatar_color, str) or not __import__("re").match(r"^#[0-9A-Fa-f]{6}$", avatar_color):
+        avatar_color = "#3fb950"
+    if not isinstance(full_name, str) or len(full_name) > 120:
+        return jsonify({"error": "Full name is too long."}), 400
 
-    if username.strip().lower() == DEFAULT_ADMIN_USER.lower():
-        return jsonify({"error": f"The username '{DEFAULT_ADMIN_USER}' is reserved for the primary administrator."}), 403
+    if DEFAULT_ADMIN_USER and username.strip().lower() == DEFAULT_ADMIN_USER.lower():
+        # Same answer as any taken name, so registration does not reveal who the administrator is.
+        return jsonify({"error": f"Username '{username}' is already taken."}), 409
 
     # All client registrations are strictly standard users
     role = "user"
@@ -1578,7 +1267,7 @@ def auth_register():
     except Exception as exc:
         conn.close()
         logger.error(f"Error in register: {exc}")
-        return jsonify({"error": "Failed to create account: " + str(exc)}), 500
+        return jsonify({"error": "Failed to create account. Please try again."}), 500
 
 @app.route("/api/auth/save-security-questions", methods=["POST"])
 @require_auth(allow_self_user_id=False)
@@ -1655,11 +1344,15 @@ def auth_reset_password():
 
     if not user_id or not a1 or not a2 or not new_password:
         return jsonify({"error": "All fields are required."}), 400
-    if len(new_password) < 6:
-        return jsonify({"error": "Password must be at least 6 characters."}), 400
+    if len(new_password) < MIN_PASSWORD_LENGTH:
+        return jsonify({"error": f"Password must be at least {MIN_PASSWORD_LENGTH} characters."}), 400
 
     rate_key = f"reset:{user_id}:{request.remote_addr or 'unknown'}"
+    # Security answers are short, so the account also gets one budget shared by every address.
+    account_key = f"reset-account:{user_id}"
     allowed, retry_after = check_rate_limit(_reset_failures, rate_key, max_attempts=5, window_seconds=900)
+    if allowed:
+        allowed, retry_after = check_rate_limit(_reset_failures, account_key, max_attempts=10, window_seconds=3600)
     if not allowed:
         return jsonify({"error": f"Too many failed security answer attempts. Password reset locked for {retry_after} seconds."}), 429
 
@@ -1670,14 +1363,17 @@ def auth_reset_password():
     if not row:
         conn.close()
         record_rate_failure(_reset_failures, rate_key)
+        record_rate_failure(_reset_failures, account_key)
         return jsonify({"error": "No security questions found for user."}), 404
 
     if not verify_password(a1, row["answer_hash_1"]) or not verify_password(a2, row["answer_hash_2"]):
         conn.close()
         record_rate_failure(_reset_failures, rate_key)
+        record_rate_failure(_reset_failures, account_key)
         return jsonify({"error": "Security question answers do not match."}), 401
 
     clear_rate_failures(_reset_failures, rate_key)
+    clear_rate_failures(_reset_failures, account_key)
     new_hash = hash_password(new_password)
     cur.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_hash, user_id))
     # Security: Revoke all existing sessions on password recovery
@@ -1689,24 +1385,21 @@ def auth_reset_password():
 @app.route("/api/auth/update-password", methods=["POST"])
 @require_auth(allow_self_user_id=False)
 def auth_update_password():
-    data = request.get_json(force=True, silent=True) or {}
-    user_id = data.get("user_id")
-    # Enforce tenant ownership: caller must match user_id or be admin
-    if g.current_user.get("role") != "admin" and g.current_user.get("id") != user_id:
-        return jsonify({"error": "Forbidden: cannot update password for another user."}), 403
+    """Legacy alias of /api/users/<id>/password with the same re-authentication rules.
 
-    new_password = data.get("new_password") or ""
-    if not user_id or not new_password or len(new_password) < 6:
-        return jsonify({"error": "Invalid user ID or password too short."}), 400
-    conn = get_db()
-    cur = conn.cursor()
-    new_hash = hash_password(new_password)
-    cur.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_hash, user_id))
-    # Security: Revoke existing sessions
-    cur.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
-    conn.commit()
-    conn.close()
-    return jsonify({"success": True})
+    A bearer token alone must never be enough to change a password: the caller proves the
+    current password, and the administrator account also needs its authenticator code.
+    """
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        user_id = int(data.get("user_id"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid user ID."}), 400
+    actor = g.current_user
+    privileged = actor.get("session_scope") == "admin" and not actor.get("session_impersonator_id")
+    if not privileged and actor.get("id") != user_id:
+        return jsonify({"error": "Forbidden: cannot update password for another user."}), 403
+    return _password_change_response(user_id)
 
 @app.route("/api/auth/login", methods=["POST"])
 def auth_login():
@@ -1721,7 +1414,12 @@ def auth_login():
         return jsonify({"error": "Username/email and password required"}), 400
 
     rate_key = f"login:{username_or_email.lower()}:{request.remote_addr or 'unknown'}"
+    # A second, per-account budget stops guessing spread across many addresses. It is
+    # larger than the per-address budget so one noisy address cannot lock out the owner.
+    account_key = f"login-account:{username_or_email.lower()}"
     allowed, retry_after = check_rate_limit(_login_failures, rate_key, max_attempts=5, window_seconds=900)
+    if allowed:
+        allowed, retry_after = check_rate_limit(_login_failures, account_key, max_attempts=20, window_seconds=900)
     if not allowed:
         return jsonify({"error": f"Too many failed login attempts. Try again in {retry_after} seconds."}), 429
 
@@ -1736,9 +1434,11 @@ def auth_login():
     if not row or not verify_password(password, row["password_hash"]):
         conn.close()
         record_rate_failure(_login_failures, rate_key)
+        record_rate_failure(_login_failures, account_key)
         return jsonify({"error": "Invalid credentials. Please try again."}), 401
 
     clear_rate_failures(_login_failures, rate_key)
+    clear_rate_failures(_login_failures, account_key)
 
     user_id = row["id"]
     cur.execute("UPDATE users SET last_login = datetime('now') WHERE id = ?", (user_id,))
@@ -1850,11 +1550,23 @@ def user_detail(user_id):
             return jsonify({"error": "Role and activation changes are refused on this endpoint."}), 403
         allowed = {"full_name", "email", "bio", "avatar_color", "avatar_image"}
         updates = {k: v for k, v in data.items() if k in allowed}
+        if any(v is not None and not isinstance(v, str) for v in updates.values()):
+            conn.close()
+            return jsonify({"error": "Profile fields must be text."}), 400
+        if "email" in updates:
+            updates["email"] = (updates["email"] or "").strip().lower()
+            if not _EMAIL_RE.match(updates["email"]):
+                conn.close()
+                return jsonify({"error": "Enter a valid email address."}), 400
         if updates:
             set_clause = ", ".join(f"{k} = ?" for k in updates)
-            cur.execute(f"UPDATE users SET {set_clause} WHERE id = ?",
-                        (*updates.values(), user_id))
-            conn.commit()
+            try:
+                cur.execute(f"UPDATE users SET {set_clause} WHERE id = ?",
+                            (*updates.values(), user_id))
+                conn.commit()
+            except sqlite3.IntegrityError:
+                conn.close()
+                return jsonify({"error": "That email address is already in use."}), 409
         conn.close()
         return jsonify({"ok": True})
 
@@ -1886,10 +1598,15 @@ def user_avatar(user_id):
 @app.route("/api/users/<int:user_id>/password", methods=["POST"])
 @require_auth(allow_self_user_id=True)
 def user_change_password(user_id):
+    return _password_change_response(user_id)
+
+
+def _password_change_response(user_id: int):
+    """Shared password-change rules. Callers must already have authenticated g.current_user."""
     data = request.get_json(force=True, silent=True) or {}
     new_pw = data.get("new_password") or ""
-    if not new_pw or len(new_pw) < 6:
-        return jsonify({"error": "New password required and must be at least 6 characters."}), 400
+    if not new_pw or len(new_pw) < MIN_PASSWORD_LENGTH:
+        return jsonify({"error": f"New password required and must be at least {MIN_PASSWORD_LENGTH} characters."}), 400
 
     conn = get_db()
     cur = conn.cursor()
@@ -1907,7 +1624,7 @@ def user_change_password(user_id):
 
     if not privileged_reset:
         # Changing your own password always proves knowledge of the current one. A stolen or
-        # unattended session (or a Tailscale network identity) must not be able to take over the
+        # unattended session must not be able to take over the
         # account, and omitting the field is a failure, not a bypass (SEC-03).
         cur_pw = data.get("current_password") or ""
         if not cur_pw:
@@ -2061,7 +1778,11 @@ def activity_commits():
         repo_name = data.get("repo_name") or os.path.basename(repo_path.rstrip("/\\"))
         commit_msg = data.get("commit_msg") or ""
         commit_hash = data.get("commit_hash") or ""
-        files_count = int(data.get("files_count", 0))
+        try:
+            files_count = max(0, int(data.get("files_count", 0) or 0))
+        except (TypeError, ValueError):
+            conn.close()
+            return jsonify({"error": "files_count must be a number."}), 400
         status = data.get("status") or "committed"
 
         cur.execute("""
@@ -2081,7 +1802,7 @@ def activity_commits():
         return jsonify({"ok": True})
 
     elif request.method == "GET":
-        limit = request.args.get("limit", default=100, type=int)
+        limit = min(max(1, request.args.get("limit", default=100, type=int) or 100), 1000)
         # Non-admins can only see their own commits
         if g.current_user.get("role") != "admin":
             user_id = g.current_user["id"]
@@ -2302,9 +2023,20 @@ def admin_user_ops(user_id):
 
         allowed = {"role", "is_active", "full_name", "email", "bio", "avatar_color"}
         updates = {k: v for k, v in data.items() if k in allowed}
+        if "is_active" in updates:
+            updates["is_active"] = 1 if updates["is_active"] in (1, True, "1") else 0
+            if not updates["is_active"] and target_uname == DEFAULT_ADMIN_USER:
+                conn.close()
+                return jsonify({"error": "The primary administrator account cannot be disabled."}), 400
         if updates:
             set_clause = ", ".join(f"{k} = ?" for k in updates)
             cur.execute(f"UPDATE users SET {set_clause} WHERE id = ?", (*updates.values(), user_id))
+            action = "edit_user"
+            if "is_active" in updates:
+                action = "enable_user" if updates["is_active"] else "disable_user"
+                if not updates["is_active"]:      # enabling the account later must not revive these
+                    cur.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            write_audit(cur, g.current_user["id"], action, user_id, ", ".join(sorted(updates)))
             conn.commit()
         conn.close()
         return jsonify({"ok": True})
@@ -2319,6 +2051,9 @@ def admin_user_ops(user_id):
             cur.execute("DELETE FROM users WHERE id = ?", (user_id,))
         else:
             cur.execute("UPDATE users SET is_active = 0 WHERE id = ?", (user_id,))
+            cur.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        write_audit(cur, g.current_user["id"], "delete_user" if hard else "disable_user", None if hard else user_id,
+                    f"account id {user_id}")
         conn.commit()
         conn.close()
         return jsonify({"ok": True})
@@ -2350,6 +2085,9 @@ def admin_bulk_user_status():
         if row["username"] == DEFAULT_ADMIN_USER and is_active == 0:
             continue
         cur.execute("UPDATE users SET is_active = ? WHERE id = ?", (is_active, uid_int))
+        if not is_active:
+            cur.execute("DELETE FROM sessions WHERE user_id = ?", (uid_int,))
+        write_audit(cur, g.current_user["id"], "enable_user" if is_active else "disable_user", uid_int, "bulk")
         updated_count += 1
     conn.commit()
     conn.close()
@@ -2383,6 +2121,9 @@ def admin_bulk_user_delete():
             cur.execute("DELETE FROM users WHERE id = ?", (uid_int,))
         else:
             cur.execute("UPDATE users SET is_active = 0 WHERE id = ?", (uid_int,))
+            cur.execute("DELETE FROM sessions WHERE user_id = ?", (uid_int,))
+        write_audit(cur, g.current_user["id"], "delete_user" if hard else "disable_user", None if hard else uid_int,
+                    f"bulk, account id {uid_int}")
         deleted_count += 1
     conn.commit()
     conn.close()
@@ -2465,6 +2206,7 @@ def system_settings_route():
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value,
                     updated_at = excluded.updated_at, updated_by = excluded.updated_by
             """, (key, str(value), now, caller["id"]))
+            write_audit(cur, caller["id"], "change_setting", None, str(key)[:100])
             conn.commit()
         conn.close()
         return jsonify({"ok": True})
@@ -2645,39 +2387,16 @@ def migrate_seed():
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="CommitMaster Cloud Backend Server v3.0")
-    parser.add_argument("--host", default=os.environ.get("HOST", "0.0.0.0"), help="Host IP to bind (0.0.0.0 binds to all network interfaces including Tailscale)")
+    parser.add_argument("--host", default=os.environ.get("HOST", "0.0.0.0"), help="Host IP to bind")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8000)), help="Port to listen on (default: 8000)")
-    parser.add_argument("--tailscale", action="store_true", help="Bind strictly to local Tailscale IPv4 address (100.x.y.z)")
-    parser.add_argument("--serve", action="store_true", help="Enable Tailscale Serve HTTPS reverse proxy")
     args, _ = parser.parse_known_args()
 
     port = args.port
     host = args.host
 
-    if args.tailscale and tailscale_service:
-        ts_ip = tailscale_service.get_tailscale_ip()
-        if ts_ip:
-            host = ts_ip
-            print(f"[Tailscale] Binding exclusively to Tailnet IP: {host}")
-
-    if args.serve:
-        # Operator explicitly fronts this server with `tailscale serve`: its loopback hop is the one
-        # place Tailscale-User-* headers are trustworthy (it overwrites client-sent values).
-        os.environ.setdefault("COMMITMASTER_TRUST_TAILSCALE_SERVE", "1")
-
-    if args.serve and tailscale_service:
-        ts_bin = tailscale_service.get_tailscale_binary()
-        if ts_bin:
-            try:
-                import subprocess
-                subprocess.Popen([ts_bin, "serve", "--bg", str(port)])
-                print(f"[Tailscale] Background Tailscale Serve HTTPS enabled on port {port}")
-            except Exception as e:
-                print(f"[Tailscale Warning] Could not start Tailscale Serve: {e}")
     print("=" * 60)
     print("CommitMaster Cloud Backend Server v3.0")
     print(f"Listening on http://{host}:{port}")
-    print("Tailscale & LAN: Ready for private tester connections")
     print(f"Database: {DB_FILE}")
     print("=" * 60)
     app.run(host=host, port=port, debug=False)

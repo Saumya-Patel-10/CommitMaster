@@ -15,6 +15,7 @@ wrap JSON in markdown fences or extra prose.
 """
 import json
 import os
+import threading
 import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -487,9 +488,15 @@ def generate_file_comments(
     repo_path: str,
     files: Optional[List[str]] = None,
     progress: Optional[Callable[[int, int, str], None]] = None,
+    use_model: bool = True,
+    stop_model: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     """
     Generate a Summary + Description for every file in `files` (and only those files).
+
+    A model needs seconds per file, so for a large batch it gets a time budget
+    (ai.batch_budget_seconds). After that, or once `stop_model` is set, the remaining messages
+    are written from the diffs. "model_files" in the result says how many the model wrote.
 
     Returns:
     {
@@ -514,10 +521,12 @@ def generate_file_comments(
 
     if not files:
         return {"headline": "chore: update repository", "description": "No modified files found.",
-                "file_comments": {}, "file_descriptions": {}}
+                "file_comments": {}, "file_descriptions": {}, "model_files": 0}
 
-    model = resolve_active_model(cfg)
-    if not model:
+    model = resolve_active_model(cfg) if use_model else ""
+    budget = float(cfg.get("ai", {}).get("batch_budget_seconds", 180))
+    started, model_files = time.monotonic(), 0
+    if use_model and not model:
         log.info("%s offline or not detected - using diff-based heuristic messages.", get_provider_label(cfg))
 
     repo = commit_engine.repo_name(repo_path)
@@ -525,6 +534,10 @@ def generate_file_comments(
     sensitive = cfg.get("sensitive_patterns", [])
 
     per_file: Dict[str, Dict[str, str]] = {}
+    def protected(name: str) -> bool:
+        return any(s in name.lower().replace("\\", "/") for s in sensitive)
+
+    diffs = commit_engine.file_diffs(repo_path, [f for f in files if not protected(f)], max_chars=400_000)
     for idx, f in enumerate(files):
         if progress:
             try:
@@ -533,14 +546,17 @@ def generate_file_comments(
                 pass
         status = changes.get(f, "M")
 
-        if any(s in f.lower().replace("\\", "/") for s in sensitive):
+        if protected(f):
             per_file[f] = {
                 "summary": "chore(config): update protected configuration",
                 "description": "- Sensitive file - content intentionally not analysed or shared",
             }
             continue
 
-        full_diff = commit_engine.file_diff(repo_path, f, max_chars=400_000, against_remote=True)
+        full_diff = next(diffs)[1]
+        if model and (time.monotonic() - started > budget or (stop_model is not None and stop_model.is_set())):
+            log.info("Writing the remaining messages from the diffs.")
+            model = ""
         diff = full_diff[:_PER_FILE_DIFF_CHARS]          # what the model gets to read
         facts = _analyze_diff(full_diff, f, status)      # statistics use the whole diff
 
@@ -548,6 +564,7 @@ def generate_file_comments(
         if model:
             try:
                 result = _ai_message_for_file(cfg, model, repo, branch, f, status, diff, files, facts)
+                model_files += bool(result)
             except _AIUnavailable:
                 model = None            # don't wait for a timeout on every remaining file
             except Exception as exc:
@@ -560,6 +577,7 @@ def generate_file_comments(
         "description": _unified_description(per_file),
         "file_comments": {f: m["summary"] for f, m in per_file.items()},
         "file_descriptions": {f: m["description"] for f, m in per_file.items()},
+        "model_files": model_files,
     }
 
 
@@ -731,25 +749,61 @@ def _fallback_cfg(cfg: dict) -> Optional[dict]:
     return out
 
 
+# Set when the last request went to the cloud fallback instead of the local model,
+# so callers can show it next to the result. None when no fallback happened.
+last_cloud_fallback: Optional[str] = None
+_FALLBACK_NOTICE_GAP = 60.0      # one toast per batch of files, not one per file
+_last_fallback_notice = 0.0
+
+
+def _redact(text: str) -> str:
+    """Every prompt passes through here before any model (local or cloud) sees it."""
+    from commitmaster.file_inspector import redact_secrets
+    return redact_secrets(text)
+
+
+def _announce_cloud_fallback(fb: dict, exc: Exception) -> None:
+    """The user opted into 'local, then cloud', but each switch must still be visible."""
+    global last_cloud_fallback, _last_fallback_notice
+    label = get_provider_label(fb)
+    last_cloud_fallback = label
+    log.warning("Local model failed (%s); sending this request to %s.", exc, label)
+    now = time.monotonic()
+    if now - _last_fallback_notice < _FALLBACK_NOTICE_GAP:
+        return
+    _last_fallback_notice = now
+    try:
+        from commitmaster import ui
+        ui.notify("Commit message", f"The local model is unavailable, so this request was sent to {label}.")
+    except Exception:
+        pass
+
+
 def _chat_json(cfg: dict, model: str, system: str, user: str, max_tokens: int) -> dict:
+    global last_cloud_fallback
+    last_cloud_fallback = None
+    user = _redact(user)
     try:
         return _chat_json_primary(cfg, model, system, user, max_tokens)
     except Exception as exc:
         fb = _fallback_cfg(cfg)
         if fb is None:
             raise
-        log.info("Local AI failed (%s) — falling back to cloud API.", exc)
+        _announce_cloud_fallback(fb, exc)
         return _chat_json_primary(fb, "", system, user, max_tokens)
 
 
 def _chat_json_array(cfg: dict, model: str, system: str, user: str, max_tokens: int) -> list:
+    global last_cloud_fallback
+    last_cloud_fallback = None
+    user = _redact(user)
     try:
         return _chat_json_array_primary(cfg, model, system, user, max_tokens)
     except Exception as exc:
         fb = _fallback_cfg(cfg)
         if fb is None:
             raise
-        log.info("Local AI failed (%s) — falling back to cloud API.", exc)
+        _announce_cloud_fallback(fb, exc)
         return _chat_json_array_primary(fb, "", system, user, max_tokens)
 
 
@@ -876,7 +930,7 @@ def _unified_summary(cfg, model, repo, branch, per_file) -> str:
     if len(per_file) == 1:
         return next(iter(per_file.values()))["summary"]
     if model:
-        items = "\n".join(f"- {os.path.basename(f)}: {m['summary']}" for f, m in per_file.items())
+        items = "\n".join(f"- {os.path.basename(f)}: {m['summary']}" for f, m in list(per_file.items())[:60])
         try:
             data = _chat_json(cfg, model, FILE_SYSTEM_PROMPT,
                               UNIFIED_USER_PROMPT.format(repo=repo, branch=branch, items=items), max_tokens=150)
@@ -907,6 +961,10 @@ def _heuristic_unified_summary(per_file: Dict[str, Dict[str, str]]) -> str:
 
 def _unified_description(per_file: Dict[str, Dict[str, str]]) -> str:
     blocks = []
+    if len(per_file) > 40:                    # a readable list, not a message of a megabyte
+        lines = [f"- {f}: {m['summary'].split(':', 1)[-1].strip()}" for f, m in list(per_file.items())[:100]]
+        more = len(per_file) - len(lines)
+        return f"{len(per_file)} files changed:\n" + "\n".join(lines) + (f"\n- and {more} more files" if more else "")
     for f, m in per_file.items():
         desc = m.get("description", "").strip()
         blocks.append(f"{f}:\n{desc}".strip() if desc else f"{f}")

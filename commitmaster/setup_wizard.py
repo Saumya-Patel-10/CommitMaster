@@ -18,6 +18,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable, Dict, List, Optional
 
+from commitmaster import ui_kit
 from commitmaster import ai_setup
 from commitmaster.app_styles import COLORS, FONTS
 
@@ -37,7 +38,7 @@ class SetupWizard:
         self.completed = False
         self._on_done = on_done
         self._parent = parent
-        self.root = tk.Toplevel(parent) if parent is not None else tk.Tk()
+        self.root = tk.Toplevel(parent) if parent is not None else ui_kit.new_root()
         self.root.title("CommitMaster — Commit Message Setup")
         self.root.configure(bg=COLORS["bg_darkest"])
         self.root.resizable(True, True)
@@ -177,8 +178,8 @@ class SetupWizard:
 
         # Next / Confirm button (Prominent, spacious, never squashed)
         self._next_btn = tk.Button(btn_row, text=next_text, font=FONTS["heading_sm"], bg=COLORS["accent"],
-                                   fg="#ffffff", activebackground=COLORS["accent_hover"],
-                                   activeforeground="#ffffff", relief="flat", bd=0, cursor="hand2",
+                                   fg=COLORS["text_on_accent"], activebackground=COLORS["accent_hover"],
+                                   activeforeground=COLORS["text_on_accent"], relief="flat", bd=0, cursor="hand2",
                                    padx=22, pady=9, command=next_cmd or self._next)
         self._next_btn.pack(side="right")
 

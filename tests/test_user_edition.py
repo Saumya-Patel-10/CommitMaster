@@ -19,7 +19,6 @@ def _run(code: str, data_dir: str, extra_env=None) -> str:
     env["ADMIN_USERNAME"] = "someone.admin"
     env["ADMIN_PASSWORD"] = "x"
     env.pop("COMMITMASTER_SERVER_URL", None)
-    env.pop("COMMITMASTER_LOCAL_ADMIN_DB", None)
     env.update(extra_env or {})
     res = subprocess.run([sys.executable, "-c", code], env=env, cwd=ROOT,
                          capture_output=True, text=True, timeout=60)
@@ -34,9 +33,9 @@ class TestUserEdition(unittest.TestCase):
                 "from commitmaster import database as db\n"
                 "db.init_db()\n"
                 "n = db.get_conn().execute('SELECT COUNT(*) FROM users').fetchone()[0]\n"
-                "print(n, repr(db.get_admin_username()), db.is_admin_username('someone.admin'))",
+                "print(n)",
                 d)
-            self.assertEqual(out, "0 '' False")
+            self.assertEqual(out, "0")
 
     def test_fresh_install_does_not_resume_any_session(self):
         with tempfile.TemporaryDirectory() as d:
@@ -85,8 +84,7 @@ class TestUserEdition(unittest.TestCase):
 
     def test_user_build_has_no_admin_hardcoding(self):
         for rel in ("app.py", os.path.join("commitmaster", "database.py"), "server.py",
-                    os.path.join("commitmaster", "account_manager.py"),
-                    os.path.join("commitmaster", "admin_portal.py")):
+                    "admin_terminal.py", os.path.join("commitmaster", "account_manager.py")):
             with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
                 src = f.read()
             self.assertNotIn("saumya.patel", src, rel)

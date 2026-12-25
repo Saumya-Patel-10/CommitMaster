@@ -192,38 +192,5 @@ class TestOriginTrackingAndStatus(unittest.TestCase):
         self.assertGreaterEqual(len(features), 1)
         self.assertIn("title", features[0])
 
-    def test_admin_and_user_feature_parity(self):
-        """Verify that AdminApp and UserDashboard have 100% parity for new features and fixes."""
-        import admin_app
-        from commitmaster.user_dashboard import UserDashboard
-        from commitmaster import admin_portal
-
-        required_methods = [
-            "_wr_switch_sub_tab",
-            "_wr_auto_commit_pending",
-            "_refresh_ai_recommendations",
-            "_render_repo_status_tab",
-            "_section_title",
-            "_should_track_logs",
-            "_wr_add_local_repo",
-            "_wr_link_local_folder",
-            "_wr_build_repo_card",
-        ]
-
-        for method_name in required_methods:
-            self.assertTrue(
-                hasattr(admin_app.AdminApp, method_name),
-                f"AdminApp is missing method {method_name}!"
-            )
-            self.assertTrue(
-                hasattr(UserDashboard, method_name),
-                f"UserDashboard is missing method {method_name}!"
-            )
-
-        # Ensure surface pattern texture card selector was removed from both admin customize interfaces
-        self.assertFalse(hasattr(admin_portal.AdminPortal, "_select_pattern_card"))
-        self.assertFalse(hasattr(admin_app.AdminApp, "_select_pattern_card"))
-
-
 if __name__ == "__main__":
     unittest.main()

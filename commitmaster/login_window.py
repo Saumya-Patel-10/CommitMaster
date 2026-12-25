@@ -1,6 +1,8 @@
 """
-CommitMaster — Login & Registration window.
-A premium dark-mode login screen with animated branding and responsive layout.
+CommitMaster — Sign-in and registration window.
+The single entry screen for everyone. A brand panel sits beside the form on
+wide windows and folds away on narrow ones. Which workspace opens afterwards is
+decided by app.py from the account's role and `auth_method`, never here.
 """
 import secrets
 import tkinter as tk
@@ -10,6 +12,7 @@ import time
 from typing import Callable, Optional
 
 from commitmaster.app_styles import COLORS, FONTS
+from commitmaster import ui_kit
 from commitmaster import database as db
 from commitmaster import otp_service
 from commitmaster import account_manager
@@ -21,9 +24,17 @@ class LoginWindow:
     Calls on_success(user_dict) when the user successfully authenticates or registers.
     """
 
+    # Brand panel width, and the window width below which it folds away.
+    BRAND_W = 400
+    COMPACT_BELOW = 880
+    FORM_MAX_W = 480
+
     def __init__(self, on_success: Callable[[dict], None], app_type: str = "user"):
+        # app_type is accepted for older callers and ignored: there is one app.
         self.on_success = on_success
-        self.app_type = app_type
+        self.app_type = "user"
+        # How this window signed the person in: "password", "social", "saved" or "register".
+        self.auth_method = ""
 
         # Apply system default theme and pattern if configured
         sys_theme = db.get_system_setting("default_theme")
@@ -36,7 +47,7 @@ class LoginWindow:
 
         self._active_pattern = sys_pattern or "clean_solid"
 
-        self.root = tk.Tk()
+        self.root = ui_kit.new_root()
         self.authenticated_user: Optional[dict] = None
         self._mode = "login"  # or "register"
         self._setup_window()
@@ -46,12 +57,12 @@ class LoginWindow:
     # ── Window setup ──────────────────────────────────────────────────────────
 
     def _setup_window(self):
-        title = "CommitMaster Admin — Sign In" if self.app_type == "admin" else "CommitMaster — Sign In"
+        title = "CommitMaster — Sign In"
         self.root.title(title)
-        
-        # Expanded, spacious interface so all fields and options are visible without excessive scrolling
-        win_w, win_h = 560, 820
+
+        win_w, win_h = 1040, 720
         self.root.configure(bg=COLORS["bg_darkest"])
+        ui_kit.install_theme(self.root)
         self.root.resizable(True, True)
         self.root.minsize(480, 560)
         self.root.option_add("*Button.cursor", "hand2")
@@ -69,7 +80,7 @@ class LoginWindow:
         self.root.geometry(f"{win_w}x{win_h}+{x}+{y}")
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         from commitmaster import windows_integration
-        windows_integration.apply_windows_theme(self.root, title, app_type=self.app_type)
+        windows_integration.apply_windows_theme(self.root, title)
         self._ensure_maximize_and_resizable()
 
     def _ensure_maximize_and_resizable(self):
@@ -101,9 +112,18 @@ class LoginWindow:
     # ── UI construction ───────────────────────────────────────────────────────
 
     def _build_ui(self):
-        # Dedicated scrollbar + canvas container so content scrolls flawlessly on any display/scaling
-        self._scrollbar = tk.Scrollbar(self.root, orient="vertical")
-        self._canvas = tk.Canvas(self.root, bg=COLORS["bg_darkest"], highlightthickness=0,
+        # Brand panel (left) + scrollable form pane (right).
+        self._brand = tk.Canvas(self.root, width=self.BRAND_W, bg=COLORS["bg_sidebar"],
+                                highlightthickness=0, bd=0)
+        self._brand.pack(side="left", fill="y")
+        self._brand.bind("<Configure>", lambda e: self._draw_brand_panel())
+        self._brand_visible = True
+        self._form_pane = tk.Frame(self.root, bg=COLORS["bg_darkest"])
+        self._form_pane.pack(side="left", fill="both", expand=True)
+        self.root.bind("<Configure>", self._on_root_configure, add="+")
+
+        self._scrollbar = ui_kit.scrollbar(self._form_pane, "vertical")
+        self._canvas = tk.Canvas(self._form_pane, bg=COLORS["bg_darkest"], highlightthickness=0,
                                  yscrollcommand=self._scrollbar.set)
         self._scrollbar.config(command=self._canvas.yview)
 
@@ -126,23 +146,30 @@ class LoginWindow:
         center_wrapper.pack(fill="both", expand=True)
 
         outer = tk.Frame(center_wrapper, bg=COLORS["bg_darkest"])
-        outer.pack(anchor="n", fill="x", padx=32, pady=(28, 16))
+        outer.pack(anchor="n", fill="x", padx=32, pady=(48, 16))
+        self._outer = outer
 
-        # ── Logo ──────────────────────────────────────────────────────────────
-        self._logo_canvas = tk.Canvas(outer, width=64, height=64,
+        # ── Compact header (shown only when the brand panel is folded away) ──
+        self._compact_header = tk.Frame(outer, bg=COLORS["bg_darkest"])
+        self._logo_canvas = tk.Canvas(self._compact_header, width=64, height=64,
                                       bg=COLORS["bg_darkest"], highlightthickness=0)
         self._logo_canvas.pack(pady=(2, 0))
         self._draw_logo(0)
-
-        # ── App name & tagline ────────────────────────────────────────────────
-        tk.Label(outer, text="CommitMaster", font=FONTS["heading_lg"],
+        tk.Label(self._compact_header, text="CommitMaster", font=FONTS["heading_lg"],
                  fg=COLORS["text_primary"], bg=COLORS["bg_darkest"]).pack(pady=(4, 0))
-        tagline = ("Administrator sign-in" if self.app_type == "admin"
-                   else "Review, commit and push with confidence")
-        self._tagline = tk.Label(outer, text=tagline,
+        self._tagline = tk.Label(self._compact_header, text="Review, commit and push with confidence",
                                  font=FONTS["body_sm"], fg=COLORS["text_secondary"],
                                  bg=COLORS["bg_darkest"])
         self._tagline.pack(pady=(2, 18))
+
+        # ── Greeting ──────────────────────────────────────────────────────────
+        self._greeting = tk.Label(outer, text="Welcome back", font=("Segoe UI", 22, "bold"),
+                                  fg=COLORS["text_primary"], bg=COLORS["bg_darkest"], anchor="w")
+        self._greeting.pack(fill="x")
+        self._greeting_sub = tk.Label(outer, text="Sign in to continue to CommitMaster.",
+                                      font=FONTS["body_sm"], fg=COLORS["text_secondary"],
+                                      bg=COLORS["bg_darkest"], anchor="w")
+        self._greeting_sub.pack(fill="x", pady=(2, 18))
 
         # ── Saved Accounts quick switcher (if any accounts saved) ───────────
         self._saved_holder = tk.Frame(outer, bg=COLORS["bg_darkest"])
@@ -160,7 +187,7 @@ class LoginWindow:
         self._mode_title = tk.Label(self._card_inner, text="Sign In",
                                     font=FONTS["heading_md"],
                                     fg=COLORS["text_primary"], bg=COLORS["bg_card"])
-        self._mode_title.pack(anchor="w", pady=(0, 12))
+        # The greeting above the card names the mode; the card title stays hidden.
 
         # 1. Full Name (register only)
         self._name_frame = tk.Frame(self._card_inner, bg=COLORS["bg_card"])
@@ -259,8 +286,8 @@ class LoginWindow:
         # Submit button
         self._submit_btn = tk.Button(
             self._card_inner, text="Sign In", font=FONTS["heading_sm"],
-            bg=COLORS["accent"], fg="#ffffff",
-            activebackground=COLORS["accent_hover"], activeforeground="#ffffff",
+            bg=COLORS["accent"], fg=COLORS["text_on_accent"],
+            activebackground=COLORS["accent_hover"], activeforeground=COLORS["text_on_accent"],
             relief="flat", cursor="hand2", bd=0,
             command=self._submit, padx=16, pady=8
         )
@@ -335,13 +362,12 @@ class LoginWindow:
         self._srv_cfg_btn.pack(side="left")
         self._srv_cfg_btn.bind("<Button-1>", lambda e: self._open_server_settings_dialog())
 
-        if self.app_type != "admin":
-            tk.Label(srv_f, text=" • ", font=FONTS["caption"], fg=COLORS["border"],
-                     bg=COLORS["bg_darkest"]).pack(side="left")
-            ai_btn = tk.Label(srv_f, text="⚙ Commit Message Setup", font=("Segoe UI", 9, "underline"),
-                              fg=COLORS["info"], bg=COLORS["bg_darkest"], cursor="hand2")
-            ai_btn.pack(side="left")
-            ai_btn.bind("<Button-1>", lambda e: self._open_ai_setup())
+        tk.Label(srv_f, text=" • ", font=FONTS["caption"], fg=COLORS["border"],
+                 bg=COLORS["bg_darkest"]).pack(side="left")
+        ai_btn = tk.Label(srv_f, text="⚙ Commit Message Setup", font=("Segoe UI", 9, "underline"),
+                          fg=COLORS["info"], bg=COLORS["bg_darkest"], cursor="hand2")
+        ai_btn.pack(side="left")
+        ai_btn.bind("<Button-1>", lambda e: self._open_ai_setup())
 
         self._update_server_badge()
 
@@ -368,7 +394,102 @@ class LoginWindow:
 
     def _on_canvas_configure(self, event):
         self._canvas.itemconfig(self._canvas_window, width=event.width)
+        # Keep the form a readable width and centred, whatever the window size.
+        side = max(28, (event.width - self.FORM_MAX_W) // 2)
+        try:
+            self._outer.pack_configure(padx=side)
+        except Exception:
+            pass
         self._update_scrollregion()
+
+    # ── Brand panel ───────────────────────────────────────────────────────────
+
+    def _on_root_configure(self, event=None):
+        if event is not None and event.widget is not self.root:
+            return
+        compact = self.root.winfo_width() < self.COMPACT_BELOW
+        if compact and self._brand_visible:
+            self._brand.pack_forget()
+            self._brand_visible = False
+            self._compact_header.pack(fill="x", before=self._greeting)
+        elif not compact and not self._brand_visible:
+            self._brand.pack(side="left", fill="y", before=self._form_pane)
+            self._brand_visible = True
+            self._compact_header.pack_forget()
+
+    @staticmethod
+    def _mix(a: str, b: str, t: float) -> str:
+        """Blend two #rrggbb colours; t=0 gives a, t=1 gives b."""
+        a, b = a.lstrip("#")[:6], b.lstrip("#")[:6]
+        ca = [int(a[i:i + 2], 16) for i in (0, 2, 4)]
+        cb = [int(b[i:i + 2], 16) for i in (0, 2, 4)]
+        return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(ca, cb))
+
+    def _draw_brand_panel(self):
+        c = self._brand
+        c.delete("all")
+        w = max(1, c.winfo_width())
+        h = max(1, c.winfo_height())
+        base, accent = COLORS["bg_sidebar"], COLORS["accent"]
+
+        # Soft vertical wash from a hint of accent at the top into the base colour.
+        steps = 48
+        for i in range(steps):
+            y0 = h * i / steps
+            c.create_rectangle(0, y0, w, y0 + h / steps + 1, outline="",
+                               fill=self._mix(self._mix(base, accent, 0.16), base, i / (steps - 1)))
+
+        # A quiet commit-graph motif along the right edge: one trunk, short branches.
+        lane = self._mix(base, accent, 0.35)
+        x0, top, bot = w - 40, 40, h - 40
+        c.create_line(x0, top, x0, bot, fill=lane, width=2)
+        for frac in (0.25, 0.6):
+            y = top + (bot - top) * frac
+            c.create_line(x0, y - 30, x0 - 22, y, x0 - 22, y + 40, x0, y + 70, fill=lane, width=2)
+            c.create_oval(x0 - 27, y + 15, x0 - 17, y + 25, fill=base, outline=lane, width=2)
+        for frac in (0.1, 0.4, 0.75, 0.92):
+            y = top + (bot - top) * frac
+            c.create_oval(x0 - 6, y - 6, x0 + 6, y + 6, fill=accent if frac == 0.92 else base,
+                          outline=accent, width=2)
+
+        pad = 44
+        photo = getattr(self, "_brand_logo", None)
+        if photo is None:
+            try:
+                from commitmaster import windows_integration
+                photo = windows_integration.get_logo_photo(48, master=self.root)
+            except Exception:
+                photo = None
+            self._brand_logo = photo
+        y = 56
+        if photo:
+            c.create_image(pad, y, image=photo, anchor="nw")
+            c.create_text(pad + 60, y + 24, text="CommitMaster", anchor="w",
+                          fill=COLORS["text_primary"], font=("Segoe UI", 16, "bold"))
+        else:
+            c.create_text(pad, y + 24, text="CommitMaster", anchor="w",
+                          fill=COLORS["text_primary"], font=("Segoe UI", 16, "bold"))
+
+        text_w = w - pad - 90
+        head = c.create_text(pad, 150, anchor="nw", width=text_w,
+                             text="Ship every commit with confidence.",
+                             fill=COLORS["text_primary"], font=("Segoe UI", 22, "bold"))
+        y = (c.bbox(head) or (0, 0, 0, 230))[3] + 32
+        points = (
+            ("Review", "See every change, staged or not, before it leaves your machine."),
+            ("Protect", "Secrets and sensitive files are blocked before commit."),
+            ("Describe", "Commit messages drafted from exactly what you staged."),
+        )
+        for title, body in points:
+            c.create_oval(pad, y + 6, pad + 8, y + 14, fill=accent, outline="")
+            c.create_text(pad + 22, y, anchor="nw", text=title, fill=COLORS["text_primary"],
+                          font=("Segoe UI", 11, "bold"))
+            item = c.create_text(pad + 22, y + 24, anchor="nw", width=text_w - 22, text=body,
+                                 fill=COLORS["text_secondary"], font=("Segoe UI", 10))
+            y = (c.bbox(item) or (0, 0, 0, y + 60))[3] + 22
+        c.create_text(pad, h - 36, anchor="sw", width=text_w,
+                      text="Your code stays on this device unless you turn on cloud sync.",
+                      fill=COLORS["text_muted"], font=("Segoe UI", 9))
 
     def _render_card_banner(self, width: int = 390):
         try:
@@ -431,8 +552,8 @@ class LoginWindow:
                      relief="flat", bd=0, show=show,
                      highlightthickness=1,
                      highlightbackground=COLORS["border"],
-                     highlightcolor=COLORS["border_focus"])
-        e.pack(fill="x", ipady=7, ipadx=10, pady=(3, 0))
+                     highlightcolor=COLORS["accent"])
+        e.pack(fill="x", ipady=9, ipadx=10, pady=(4, 0))
         return e
 
     def _build_captcha_ui(self):
@@ -534,10 +655,9 @@ class LoginWindow:
             row.pack(fill="x", pady=4)
 
             def _do_quick_login(target=acc):
-                # Administrator accounts, and anything in the admin app, always need the
-                # password: a saved token alone must never open an admin account.
-                needs_password = (self.app_type == "admin"
-                                  or account_manager.is_privileged_account(target.get("id"))
+                # A cloud server administrator always needs the password: a saved token alone
+                # must never open that account.
+                needs_password = (account_manager.is_privileged_account(target.get("id"))
                                   or (target.get("role") or "") == "admin")
                 token = "" if needs_password else target.get("token", "")
                 valid = None
@@ -558,6 +678,7 @@ class LoginWindow:
                     return
                 switched = account_manager.switch_account(target["id"])
                 if switched:
+                    self.auth_method = "saved"
                     self.authenticated_user = switched
                     self._on_close()
                     self.on_success(switched)
@@ -571,7 +692,7 @@ class LoginWindow:
             rm.pack(side="right", padx=(6, 0))
 
             btn = tk.Button(row, text="Sign In →", font=FONTS["label_bold"],
-                            bg=COLORS["accent"], fg="white", activebackground=COLORS["accent_hover"],
+                            bg=COLORS["accent"], fg=COLORS["text_on_accent"], activebackground=COLORS["accent_hover"],
                             activeforeground="white", relief="flat", bd=0,
                             cursor="hand2", padx=14, pady=5, command=_do_quick_login)
             btn.pack(side="right", padx=(8, 0))
@@ -587,7 +708,6 @@ class LoginWindow:
             # 3. Label in the middle with fill="x", expand=True
             disp = acc.get("full_name") or acc.get("username") or "User"
             uname = acc.get("username") or ""
-            is_admin = db.is_admin_username(uname)
 
             info_col = tk.Frame(row, bg=COLORS["bg_card"], cursor="hand2")
             info_col.pack(side="left", fill="x", expand=True)
@@ -598,12 +718,6 @@ class LoginWindow:
             name_lbl = tk.Label(top_row, text=disp, font=FONTS["label_bold"],
                                 fg=COLORS["text_primary"], bg=COLORS["bg_card"], cursor="hand2")
             name_lbl.pack(side="left")
-
-            if is_admin:
-                badge = tk.Label(top_row, text=" ADMIN ", font=("Segoe UI", 7, "bold"),
-                                 fg=COLORS["accent"], bg=COLORS["bg_medium"],
-                                 cursor="hand2")
-                badge.pack(side="left", padx=(6, 0))
 
             sub_lbl = tk.Label(info_col, text=f"@{uname}", font=FONTS["caption"],
                                fg=COLORS["text_secondary"], bg=COLORS["bg_card"], cursor="hand2")
@@ -682,6 +796,7 @@ class LoginWindow:
         ForgotPasswordDialog(self.root, on_success=_on_reset_done)
 
     def _on_social_success(self, user):
+        self.auth_method = "social"
         """Callback when user successfully logs in or creates account via GitHub or Google."""
         self.authenticated_user = user
         self._on_close()
@@ -704,7 +819,9 @@ class LoginWindow:
 
         if mode == "login":
             self.root.title("CommitMaster — Sign In")
-            self._mode_title.config(text="Sign In")
+            self._mode_title.config(text="Sign in")
+            self._greeting.config(text="Welcome back")
+            self._greeting_sub.config(text="Sign in to continue to CommitMaster.")
             self._user_label.config(text="Username or Email")
 
             # Pack login fields in order
@@ -724,12 +841,13 @@ class LoginWindow:
             self._toggle_lbl.config(text="Don't have an account? ")
             self._toggle_btn.config(text="Create one")
 
-            self._resize_window(760)
             self._user_entry.focus()
 
         else:  # register
             self.root.title("CommitMaster — Create Account")
-            self._mode_title.config(text="Create Account")
+            self._mode_title.config(text="Create account")
+            self._greeting.config(text="Create your account")
+            self._greeting_sub.config(text="It takes a minute. Your repositories stay on this device.")
             self._user_label.config(text="Username")
 
             self._forgot_btn.pack_forget()
@@ -757,7 +875,6 @@ class LoginWindow:
             self._toggle_lbl.config(text="Already have an account? ")
             self._toggle_btn.config(text="Sign in")
 
-            self._resize_window(780)
             self._name_entry.focus()
 
         # Update scrollregion and reset view to top
@@ -913,6 +1030,7 @@ class LoginWindow:
                     return
 
                 if user:
+                    self.auth_method = "password"
                     token = db.create_session_token(user["id"])
                     account_manager.save_account(user, token)
                     self.authenticated_user = user
@@ -1038,6 +1156,7 @@ class LoginWindow:
                     if user:
                         token = db.create_session_token(uid)
                         account_manager.save_account(user, token)
+                        self.auth_method = "register"
                         self.authenticated_user = user
                         self.root.destroy()
                         if self.on_success:
@@ -1058,7 +1177,7 @@ class LoginWindow:
         from commitmaster import windows_integration
         photo = getattr(self, "_logo_photo", None)
         if photo is None:
-            photo = windows_integration.get_logo_photo(64, app_type=getattr(self, "app_type", "user"))
+            photo = windows_integration.get_logo_photo(64)
             self._logo_photo = photo
         if photo:
             c.create_image(32, 32, image=photo, anchor="center")

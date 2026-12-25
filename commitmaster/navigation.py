@@ -1,4 +1,4 @@
-"""Shared navigation behaviour for the user dashboard, admin portal and admin app:
+"""Shared navigation behaviour for the user dashboard:
 
   • sidebar buttons with an active-page indicator and hover feedback
   • flicker-free page switching (the page is built off-screen, then revealed)
@@ -9,7 +9,7 @@
 import tkinter as tk
 from typing import Callable, Dict, List, Optional
 
-from commitmaster.app_styles import COLORS, FONTS
+from commitmaster.app_styles import COLORS, FONTS, blend
 
 
 # ── Sidebar buttons ───────────────────────────────────────────────────────────
@@ -52,7 +52,8 @@ def set_active_nav(buttons: Dict[str, tk.Button], active_key: str, accent: Optio
             is_active = key == active_key
             btn._active = is_active     # type: ignore[attr-defined]
             if is_active:
-                btn.config(bg=COLORS["bg_medium"], fg=COLORS["text_primary"])
+                btn.config(bg=COLORS["accent_bg"] if accent == COLORS["accent"] else blend(accent, COLORS["bg_sidebar"], 0.14),
+                           fg=COLORS["text_primary"], activebackground=COLORS["accent_bg"])
                 btn._indicator.config(bg=accent)    # type: ignore[attr-defined]
             else:
                 btn.config(bg=COLORS["bg_sidebar"], fg=COLORS["text_secondary"])
@@ -85,6 +86,11 @@ class PageNavigator:
             for w in self.content.winfo_children():
                 w.destroy()
             render()
+            try:
+                from commitmaster import ui_kit
+                ui_kit.keep_side_controls_visible(self.content)
+            except Exception:
+                pass
             self.root.update_idletasks()
         finally:
             self.canvas.itemconfigure(self.window_id, state="normal")
@@ -125,17 +131,20 @@ def install_header_controls(header: tk.Widget, title_label: tk.Widget, nav: Page
     box.pack(side="left", padx=(16, 0), before=title_label)
 
     def mk(text, cmd):
-        b = tk.Button(box, text=text, font=("Segoe UI", 14), relief="flat", bd=0, width=2,
-                      bg=COLORS["bg_medium"], fg=COLORS["text_muted"], activebackground=COLORS["bg_card_hover"],
-                      activeforeground=COLORS["text_primary"], disabledforeground=COLORS["text_muted"],
-                      command=cmd, state="disabled")
-        b.pack(side="left", padx=(0, 4))
+        b = tk.Button(box, text=text, font=(FONTS["body_lg"][0], 13), relief="flat", bd=0, width=2,
+                      bg=header.cget("bg"), fg=COLORS["text_muted"], activebackground=COLORS["bg_card_hover"],
+                      activeforeground=COLORS["text_primary"], disabledforeground=COLORS["border_strong"],
+                      highlightthickness=1, highlightbackground=COLORS["border"],
+                      highlightcolor=COLORS["accent"], command=cmd, state="disabled", pady=0)
+        b.pack(side="left", padx=(0, 6))
+        b.bind("<Enter>", lambda e: b.cget("state") != "disabled" and b.config(bg=COLORS["bg_card_hover"]), add="+")
+        b.bind("<Leave>", lambda e: b.config(bg=header.cget("bg")), add="+")
         return b
 
     nav.back_btn = mk("‹", on_back)
     nav.fwd_btn = mk("›", on_forward)
     nav.refresh_buttons()
-    title_label.pack_configure(padx=(10, 24))
+    title_label.pack_configure(padx=(12, 24))
 
 
 def install_shortcuts(root: tk.Tk, ordered_keys: List[str], go: Callable[[str], None],
@@ -350,12 +359,12 @@ class Autoscroller:
             top.overrideredirect(True)
             top.attributes("-topmost", True)
             top.geometry(f"34x34+{x - 17}+{y - 17}")
-            mc = tk.Canvas(top, width=34, height=34, bg=COLORS.get("bg_dark", "#161b22"), highlightthickness=0)
+            mc = tk.Canvas(top, width=34, height=34, bg=COLORS.get("bg_dark", COLORS["bg_card"]), highlightthickness=0)
             mc.pack(fill="both", expand=True)
 
-            accent = COLORS.get("accent", "#58a6ff")
+            accent = COLORS.get("accent", COLORS["info"])
             text_col = COLORS.get("text_primary", "#ffffff")
-            bg_med = COLORS.get("bg_medium", "#21262d")
+            bg_med = COLORS.get("bg_medium", COLORS["bg_medium"])
 
             mc.create_oval(2, 2, 32, 32, fill=bg_med, outline=accent, width=2)
             mc.create_polygon(17, 6, 12, 12, 22, 12, fill=text_col)

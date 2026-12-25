@@ -1,8 +1,8 @@
 """
 Test suite for CommitMaster unified features:
   1. Monitored Apps & IDE selection
-  2. Multi-account saving and switching (including Admin second user account)
-  3. Single unified application routing and exclusive admin username management
+  2. Multi-account saving and switching
+  3. No account created in the app is an administrator
   4. Account deletion with 30-day recovery grace period
   5. Custom avatar logo and profile picture (PFP) upload
 """
@@ -67,30 +67,14 @@ class TestUnifiedFeatures(unittest.TestCase):
     # ──────────────────────────────────────────────────────────────────────────
     # 2. Admin Second Account (Strict User Role) & Shared Email Tests
     # ──────────────────────────────────────────────────────────────────────────
-    def test_admin_second_account_is_strictly_user(self):
-        """
-        Verify that an Admin can create another account (even with the same email),
-        but that other account is strictly a 'user' role with NO admin access.
-        """
-        admin = db.get_user_by_username_or_email("test.admin@Admin_#")
-        self.assertIsNotNone(admin)
-        self.assertEqual(admin["role"], "admin")
-        admin_email = admin.get("email") or "saumya.patel@admin.com"
-
-        # Admin creates a second account with their email
-        second_username = "saumya_personal"
-        second_uid = db.create_user(second_username, admin_email, "Saumya Patel", "Pass123!")
-        self.assertIsNotNone(second_uid)
-
-        second_user = db.get_user(second_uid)
-        self.assertEqual(second_user["role"], "user")
-        self.assertFalse(db.is_admin_username(second_username))
-
-        # Trying to pass role="admin" during creation must still force role="user"
-        third_uid = db.create_user("fake_admin", "fake@example.com", "Fake Admin", "Pass123!", role="admin")
-        third_user = db.get_user(third_uid)
-        self.assertEqual(third_user["role"], "user")
-        self.assertFalse(db.is_admin_username("fake_admin"))
+    def test_accounts_can_share_an_email_and_none_becomes_admin(self):
+        first = db.create_user("first_user", "shared@example.com", "First", "Pass123!x")
+        second = db.create_user("second_user", "shared@example.com", "Second", "Pass123!y")
+        self.assertTrue(first and second and first != second)
+        third = db.create_user("fake_admin", "fake@example.com", "Fake Admin", "Pass123!z", role="admin")
+        self.assertEqual(db.get_user(third)["role"], "user")
+        db.update_user(third, role="admin", is_active=0)
+        self.assertEqual((db.get_user(third)["role"], db.get_user(third)["is_active"]), ("user", 1))
 
     # ──────────────────────────────────────────────────────────────────────────
     # 3. Account Deletion with 30-Day Recovery Period Tests
@@ -98,14 +82,8 @@ class TestUnifiedFeatures(unittest.TestCase):
     def test_account_soft_deletion_and_recovery(self):
         """
         Test soft-deleting an account, ensuring 30-day recovery grace period,
-        auto-recovery on login within 30 days, and rejection of admin deletion.
+        and auto-recovery on login within 30 days.
         """
-        # Primary admin account cannot be soft-deleted
-        admin = db.get_user_by_username_or_email("test.admin@Admin_#")
-        ok_admin_del, msg = db.soft_delete_user(admin["id"])
-        self.assertFalse(ok_admin_del)
-        self.assertIn("cannot be deleted", msg)
-
         # Regular user account can be soft-deleted
         uid = db.create_user("delete_me_user", "del@example.com", "Delete Me", "ValidPass1!")
         self.assertIsNotNone(uid)
@@ -204,7 +182,14 @@ class TestUnifiedFeatures(unittest.TestCase):
         active = account_manager.get_active_account()
         self.assertEqual(active["username"], "user_beta")
 
-        # Switch back to user_alpha
+        # An entry without a valid session cannot be switched into without a password.
+        self.assertIsNone(account_manager.switch_account("user_alpha"))
+
+        # Switch back to user_alpha once it holds a valid session
+        account_manager.save_account("user_alpha", uid1, "user", "Alpha User", "alpha@test.com", "#4f46e5",
+                                     token=db.create_session_token(uid1))
+        account_manager.save_account("user_beta", uid2, "user", "Beta User", "beta@test.com", "#10b981",
+                                     token=db.create_session_token(uid2))
         switched = account_manager.switch_account("user_alpha")
         self.assertTrue(switched)
         active = account_manager.get_active_account()
@@ -229,38 +214,5 @@ class TestUnifiedFeatures(unittest.TestCase):
     # ──────────────────────────────────────────────────────────────────────────
     # 6. Exclusive Admin Username Routing Tests
     # ──────────────────────────────────────────────────────────────────────────
-    def test_default_admin_username_exclusivity(self):
-        """Test that only 'test.admin@Admin_#' is recognized as admin by default."""
-        self.assertTrue(db.is_admin_username("test.admin@Admin_#"))
-        self.assertFalse(db.is_admin_username("other_user"))
-        self.assertFalse(db.is_admin_username("admin"))
-
-        # Check default admin user exists in database
-        default_admin = db.get_user_by_username_or_email("test.admin@Admin_#")
-        self.assertIsNotNone(default_admin)
-        self.assertEqual(default_admin["role"], "admin")
-
-    def test_change_admin_username_settings(self):
-        """
-        Test that changing admin username in settings transfers admin exclusivity
-        and locks the old username out of the Admin Portal.
-        """
-        default_admin = db.get_user_by_username_or_email("test.admin@Admin_#")
-        admin_id = default_admin["id"]
-
-        new_admin = "saumya.lead@custom_admin"
-        ok, msg = db.set_admin_username(new_admin, admin_id)
-        self.assertTrue(ok)
-
-        # The new username must now be the ONLY admin username
-        self.assertTrue(db.is_admin_username(new_admin))
-        self.assertFalse(db.is_admin_username("test.admin@Admin_#"))
-
-        # Verify DB records
-        updated_admin = db.get_user(admin_id)
-        self.assertEqual(updated_admin["username"], new_admin)
-        self.assertEqual(updated_admin["role"], "admin")
-
-
 if __name__ == "__main__":
     unittest.main()

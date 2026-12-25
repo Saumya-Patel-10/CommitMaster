@@ -496,6 +496,44 @@ _COMPILED_RULES = [
 
 _FILE_INSPECT_CACHE: Dict[str, Tuple[float, int, List[Dict[str, Any]]]] = {}
 
+# A whole PEM block: the header pattern above only sees the first line.
+_PEM_BLOCK = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.DOTALL)
+
+
+def redact_secrets(text: str) -> str:
+    """Replace every known secret in ``text`` with ``[REDACTED:<type>]``.
+
+    Used on everything sent to a language model. Pattern-based, so it catches the
+    formats in SECRET_PATTERNS only; sensitive files are excluded separately.
+    """
+    if not text:
+        return text
+    text = _PEM_BLOCK.sub("[REDACTED:private_key]", text)
+    for stype, rx, _ in _COMPILED_SECRETS:
+        def _sub(m, stype=stype):
+            group = "secret" if "secret" in m.re.groupindex else 0
+            start, end = m.start(group) - m.start(), m.end(group) - m.start()
+            whole = m.group(0)
+            return whole[:start] + f"[REDACTED:{stype}]" + whole[end:]
+        text = rx.sub(_sub, text)
+    return text
+
+
+def secret_matches(text: str) -> "set[Tuple[str, str]]":
+    """(type, value) of every secret ``redact_secrets`` would hide. Never log or store the values."""
+    found = set()
+    if not text:
+        return found
+    for m in _PEM_BLOCK.finditer(text):
+        found.add(("private_key", m.group(0)))
+    text = _PEM_BLOCK.sub("[REDACTED:private_key]", text)
+    for stype, rx, _ in _COMPILED_SECRETS:
+        for m in rx.finditer(text):
+            found.add((stype, m.group("secret") if "secret" in rx.groupindex else m.group(0)))
+    return found
+
+
 # Extensions safe to inspect as text
 TEXT_EXTENSIONS = {
     ".py", ".pyw", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg",
@@ -905,6 +943,13 @@ def inspect_file(repo_path: str, rel_path: str) -> List[Dict[str, Any]]:
     res = issues[:MAX_ISSUES_PER_FILE + 5]
     _FILE_INSPECT_CACHE[full_path] = (mtime, file_size, res)
     return list(res)
+
+
+def possible_secret_issue(rel_path: str) -> Dict[str, Any]:
+    """The warning for a file that the commit-time secret check would refuse."""
+    return _issue(rel_path, "security", "secret_leak", "Possible secret", 1, 0,
+                  "This file seems to add a password, key or token.", [], snippet="(value not shown)",
+                  explanation="Anyone who can read the repository could use it, and it stays in the history.")
 
 
 def inspect_files(repo_path: str, files: List[str]) -> Dict[str, List[Dict[str, Any]]]:

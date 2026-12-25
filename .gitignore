@@ -56,3 +56,21 @@ commitmaster.log
 .admin_totp_secret
 .secret_key
 .server_secret_key
+
+# Per-account avatars are personal data; never commit them.
+assets/avatars/
+
+# Redesign before/after screenshots (kept locally; remove this line to commit them)
+docs/redesign-screenshots/
+
+# Tool caches and local tool settings
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/
+.mypy_cache/
+graphify-out/
+.claude/settings.local.json
+
+# Server database backups (backup_server_db.py)
+backups/

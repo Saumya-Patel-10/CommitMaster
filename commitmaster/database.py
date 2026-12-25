@@ -61,21 +61,6 @@ def get_active_session_token() -> str:
         except Exception:
             pass
 
-    # Check .admin_session (private admin edition only)
-    from commitmaster import edition as _edition
-    admin_tok_file = paths.get_admin_token_path()
-    if _edition.is_admin_edition() and os.path.exists(admin_tok_file):
-        try:
-            import json
-            with open(admin_tok_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                tok = data.get("token", "")
-                if tok:
-                    _active_token_cache = tok
-                    return tok
-        except Exception:
-            pass
-
     # Check .commitmaster_accounts.json
     accs_file = paths.get_accounts_path()
     if os.path.exists(accs_file):
@@ -257,6 +242,14 @@ def fetch_rows_iter(query: str, params: tuple = ()) -> Iterator[sqlite3.Row]:
     cur = conn.execute(query, params)
     for row in cur:
         yield row
+
+
+def _m3_no_local_admin(cur) -> None:
+    """Older builds could mark a local account as administrator. It becomes a standard account
+    with the same password and data, and has to sign in again."""
+    cur.execute("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE role = 'admin')")
+    cur.execute("UPDATE users SET role = 'user' WHERE role = 'admin'")
+    cur.execute("DELETE FROM system_settings WHERE key = 'admin_username'")
 
 
 def init_db() -> None:
@@ -598,8 +591,10 @@ def init_db() -> None:
     except Exception as exc:
         log.debug("UI refresh migration skipped: %s", type(exc).__name__)
 
-    # Create default admin if no users exist
-    _ensure_default_admin(conn)
+    # Numbered migrations after the baseline above (see commitmaster/migrations.py).
+    from commitmaster import migrations, sync_client
+    migrations.migrate(conn, [*sync_client.DESKTOP_MIGRATIONS,
+                              migrations.Migration(3, "no administrator in the desktop app", _m3_no_local_admin)])
 
 
 import re
@@ -766,109 +761,16 @@ def mask_admin_email(email: str, is_admin_viewer: bool = False) -> str:
     return f"{masked_local}@{domain}"
 
 
-def _clean_user_dict(user: Optional[Dict], is_admin_viewer: Optional[bool] = None) -> Optional[Dict]:
-    """Strip password_hash and internal secrets before returning user objects to callers."""
+def _clean_user_dict(user: Optional[Dict]) -> Optional[Dict]:
+    """Strip password_hash before returning user objects to callers."""
     if not user:
         return None
     d = dict(user)
     d.pop("password_hash", None)
-    if is_admin_viewer is None:
-        try:
-            from commitmaster import edition
-            is_admin_viewer = edition.is_admin_edition()
-        except Exception:
-            is_admin_viewer = False
-    if (d.get("role") == "admin" or is_admin_username(d.get("username"))) and not is_admin_viewer:
-        d["email"] = mask_admin_email(d.get("email", ""), is_admin_viewer=False)
+    if d.get("role") == "admin":              # a server administrator using the standard workspace
+        d["email"] = mask_admin_email(d.get("email", ""))
     return d
 
-
-
-def get_admin_username() -> str:
-    """
-    Return the designated administrator username, or "" if none is configured.
-
-    No administrator identity is hard-coded. It is resolved ONLY in the private
-    admin edition, from (in order): the 'admin_username' system setting, the
-    COMMITMASTER_ADMIN_USERNAME / ADMIN_USERNAME environment variable, or the
-    account that already holds the admin role in the local database.
-    The public user edition always returns "" (nobody is an administrator).
-    """
-    from commitmaster import edition
-    if not edition.is_admin_edition():
-        return ""
-    configured = (get_system_setting("admin_username", "") or "").strip()
-    if configured:
-        return configured
-    env_name = (os.getenv("COMMITMASTER_ADMIN_USERNAME") or os.getenv("ADMIN_USERNAME") or "").strip()
-    if env_name:
-        return env_name
-    try:
-        row = get_conn().execute(
-            "SELECT username FROM users WHERE role = 'admin' ORDER BY id LIMIT 1"
-        ).fetchone()
-        if row and row["username"]:
-            return row["username"]
-    except Exception:
-        pass
-    return ""
-
-
-def is_admin_username(username: Optional[str]) -> bool:
-    """True only inside the admin product, and only for the configured admin username.
-
-    The public user and demo products have no administrator identity.
-    """
-    if not username:
-        return False
-    from commitmaster import product
-    if not product.is_admin():
-        return False
-    admin_name = get_admin_username().strip().lower()
-    return bool(admin_name) and username.strip().lower() == admin_name
-
-
-def set_admin_username(new_username: str, admin_user_id: Optional[int] = None) -> Tuple[bool, str]:
-    """
-    Update the designated admin username in system settings and users table.
-    From then on, ONLY this username can access the Admin Portal.
-    """
-    new_username = new_username.strip()
-    if not new_username:
-        return False, "Username cannot be empty."
-    if " " in new_username:
-        return False, "Username cannot contain spaces."
-
-    current_admin = get_admin_username()
-    if new_username == current_admin:
-        return True, "Admin username is already set to this value."
-
-    conn = get_conn()
-    cur = conn.cursor()
-
-    # Check if another user already has this username
-    cur.execute("SELECT id, username FROM users WHERE LOWER(username) = LOWER(?)", (new_username,))
-    existing = cur.fetchone()
-    if existing and (not admin_user_id or existing["id"] != admin_user_id):
-        return False, f"Username '{new_username}' is already in use by another user."
-
-    if admin_user_id:
-        cur.execute("SELECT id, username FROM users WHERE id = ?", (admin_user_id,))
-    else:
-        cur.execute("SELECT id, username FROM users WHERE LOWER(username) = LOWER(?)", (current_admin,))
-    admin_row = cur.fetchone()
-
-    if admin_row:
-        cur.execute("UPDATE users SET username = ?, role = 'admin' WHERE id = ?", (new_username, admin_row["id"]))
-    elif existing:
-        cur.execute("UPDATE users SET role = 'admin' WHERE id = ?", (existing["id"],))
-
-    # Demote any other accounts claiming admin
-    cur.execute("UPDATE users SET role = 'user' WHERE role = 'admin' AND LOWER(username) != LOWER(?)", (new_username,))
-
-    set_system_setting("admin_username", new_username, user_id=admin_user_id)
-    conn.commit()
-    return True, f"Admin username successfully changed to '{new_username}'."
 
 
 def mark_user_verified(user_id_or_email: Any, google_id: str = "") -> bool:
@@ -1113,76 +1015,9 @@ def reset_password_with_security_questions(user_id: int, a1: str, a2: str, new_p
     return update_user_password(user_id, new_password)
 
 
-def _get_admin_initial_password() -> str:
-    """Retrieve administrator password from environment or secure initial file, never hardcoded."""
-    env_pw = os.getenv("ADMIN_PASSWORD", "").strip()
-    if env_pw:
-        return env_pw
-    secret_file = os.path.join(paths.get_data_dir(), ".admin_initial_secret")
-    if os.path.exists(secret_file):
-        try:
-            with open(secret_file, "r", encoding="utf-8") as f:
-                content = f.read().strip()
-                if content:
-                    return content
-        except Exception:
-            pass
-    gen_pw = secrets.token_urlsafe(20)
-    try:
-        with open(secret_file, "w", encoding="utf-8") as f:
-            f.write(gen_pw)
-    except Exception:
-        pass
-    return gen_pw
-
-
-def _ensure_default_admin(conn: sqlite3.Connection) -> None:
-    """
-    Admin edition only: keep exactly one admin account matching get_admin_username().
-    The public user edition never creates, promotes or demotes any account.
-    An admin account is only auto-created when the owner explicitly provides
-    ADMIN_USERNAME (+ ADMIN_EMAIL / ADMIN_PASSWORD) via environment variables.
-    """
-    from commitmaster import edition
-    if not edition.is_admin_edition():
-        return
-    admin_uname = get_admin_username()
-    if not admin_uname:
-        return
-    cur = conn.cursor()
-    admin_email = os.getenv("ADMIN_EMAIL", "").strip()
-    admin_fullname = os.getenv("ADMIN_FULL_NAME", "").strip() or admin_uname
-    if not admin_email:
-        return
-
-    # Demote any other accounts claiming the admin role. Rows are kept.
-    cur.execute(
-        "UPDATE users SET role = 'user' WHERE role = 'admin' AND email != ? AND username != ?",
-        (admin_email, admin_uname),
-    )
-
-    cur.execute("SELECT id, password_hash FROM users WHERE username = ? OR email = ?", (admin_uname, admin_email))
-    row = cur.fetchone()
-    if not row:
-        admin_pass = _get_admin_initial_password()
-        pw_hash = _hash_password(admin_pass)
-        cur.execute("""
-            INSERT INTO users (username, email, full_name, password_hash, role, avatar_color, is_verified)
-            VALUES (?, ?, ?, ?, 'admin', '#3fb950', 1)
-        """, (admin_uname,
-              admin_email,
-              admin_fullname,
-              pw_hash))
-        admin_id = cur.lastrowid
-        cur.execute("INSERT OR IGNORE INTO user_preferences (user_id) VALUES (?)", (admin_id,))
-    else:
-        # If legacy admin123 was ever stored, replace it with secure admin password
-        if _verify_password("admin123", row["password_hash"]):
-            admin_pass = _get_admin_initial_password()
-            upgraded_hash = _hash_password(admin_pass)
-            cur.execute("UPDATE users SET password_hash = ? WHERE id = ?", (upgraded_hash, row["id"]))
-        cur.execute("UPDATE users SET role = 'admin', is_verified = 1 WHERE id = ?", (row["id"],))
-    conn.commit()
+# The desktop app has no administrator: every local account is a standard one, and only its
+# owner's data is reachable. Administration is a separate program with its own credentials
+# (admin_terminal.py); the cloud server keeps its own administrator.
 
 
 # ── User CRUD ──────────────────────────────────────────────────────────────────
@@ -1225,9 +1060,7 @@ def create_user(username: str, email: str, full_name: str, password: str,
                 security_q1: str = "", security_a1: str = "",
                 security_q2: str = "", security_a2: str = "") -> Optional[int]:
     """Create a new user. Returns user ID or None on failure."""
-    # Enforce strictly: only designated admin username is admin. All other accounts are strictly standard users.
-    if not is_admin_username(username.strip()):
-        role = "user"
+    role = "user"                             # sign-up never creates an administrator
     url = get_server_url()
     if url:
         try:
@@ -1349,9 +1182,8 @@ def authenticate(username_or_email: str, password: str) -> Optional[Dict]:
 
                 if is_expired:
                     # Grace period expired: permanently delete
-                    if not is_admin_username(row["username"]):
-                        hard_delete_user(row["id"])
-                        return None
+                    hard_delete_user(row["id"])
+                    return None
                 else:
                     # Inside 30 days: restore account!
                     recover_deleted_user(row["id"])
@@ -1399,9 +1231,6 @@ def _explicit_owner_id() -> Optional[int]:
 
 
 def _owner_may_read(user_id: int) -> bool:
-    from commitmaster import product
-    if product.is_admin() and _local_admin_dump_allowed():
-        return True
     owner = _explicit_owner_id()
     if owner is None:
         return True
@@ -1437,6 +1266,14 @@ def sync_account_from_server(user_id: int) -> bool:
     url = get_server_url()
     if not url:
         return False
+    try:
+        # 0. Upload anything queued while offline, then pull newer synced changes.
+        from commitmaster import sync_client
+        result = sync_client.sync_now(get_conn(), user_id, url, get_active_session_token())
+        if result["error"]:
+            log.info("Incremental sync incomplete: %s", result["error"])
+    except Exception as exc:
+        log.debug("Incremental sync skipped: %s", type(exc).__name__)
     try:
         # 1. Sync User Profile & Avatar
         resp_u = requests.get(f"{url}/api/users/{user_id}", headers=_get_api_headers(), timeout=8)
@@ -1530,44 +1367,6 @@ def sync_account_from_server(user_id: int) -> bool:
         except Exception:
             pass
 
-        # 6. If user is an admin, also sync system-wide commits and security events
-        try:
-            u_chk = get_user(user_id)
-            if u_chk and u_chk.get("role") == "admin":
-                resp_all = requests.get(f"{url}/api/activity/commits?limit=500", headers=_get_api_headers(), timeout=8)
-                if resp_all.status_code == 200:
-                    all_c = resp_all.json().get("activity") or resp_all.json().get("commits") or []
-                    if all_c:
-                        conn = get_conn()
-                        for c in all_c:
-                            conn.execute("""
-                                INSERT OR IGNORE INTO commit_activity (user_id, repo_path, repo_name, commit_hash, commit_msg, files_count, status, committed_at)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                            """, (
-                                c.get("user_id"), c.get("repo_path", ""), c.get("repo_name", ""),
-                                c.get("commit_hash", ""), c.get("commit_msg", ""), c.get("files_count", 0),
-                                c.get("status", "committed"), c.get("committed_at", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
-                            ))
-                        conn.commit()
-
-                resp_sec = requests.get(f"{url}/api/events/security?limit=50", headers=_get_api_headers(), timeout=8)
-                if resp_sec.status_code == 200:
-                    evs = resp_sec.json().get("events") or []
-                    if evs:
-                        conn = get_conn()
-                        for ev in evs:
-                            conn.execute("""
-                                INSERT OR IGNORE INTO app_events (id, user_id, kind, repo_name, files, errors, security, warnings, detail, created_at)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """, (
-                                ev.get("id"), ev.get("user_id"), ev.get("kind", "scan"), ev.get("repo_name", ""),
-                                ev.get("files", 0), ev.get("errors", 0), ev.get("security", 0), ev.get("warnings", 0),
-                                ev.get("detail", ""), ev.get("created_at")
-                            ))
-                        conn.commit()
-        except Exception:
-            pass
-
         return True
     except Exception as exc:
         log.debug("sync_account_from_server error: %s", exc)
@@ -1587,64 +1386,14 @@ def get_user_by_username_or_email(identifier: str) -> Optional[Dict]:
     return _clean_user_dict(dict(row)) if row else None
 
 
-def _local_admin_dump_allowed() -> bool:
-    """The desktop client may not dump every user unless a test explicitly opts in."""
-    import sys
-    if getattr(sys, "frozen", False):
-        return False
-    return os.getenv("COMMITMASTER_LOCAL_ADMIN_DB") == "1"
-
-
-def get_all_users() -> List[Dict]:
-    """List users. The user product never receives another account's row."""
-    from commitmaster import product
-    url = get_server_url()
-    if url and product.is_admin():
-        try:
-            resp = requests.get(f"{url}/api/admin/users", headers=_get_api_headers(), timeout=8)
-            if resp.status_code == 200:
-                users = resp.json().get("users")
-                if users is not None:
-                    return [_clean_user_dict(u, is_admin_viewer=True) for u in users]
-            return []
-        except Exception:
-            return []
-    if not product.is_admin() or not _local_admin_dump_allowed():
-        return []
-
-    conn = get_conn()
-    cur = conn.execute("""
-        SELECT u.*, 
-               (SELECT COUNT(*) FROM commit_activity WHERE user_id = u.id) as total_commits
-        FROM users u
-        ORDER BY u.created_at DESC
-    """)
-    out = []
-    for r in cur:
-        out.append(_clean_user_dict(dict(r)))
-    return out
-
-
 def update_user(user_id: int, **kwargs) -> bool:
-    """Update user fields. Supports: full_name, email, bio, avatar_color, is_active, role."""
-    allowed = {"full_name", "email", "bio", "avatar_color", "is_active", "role"}
+    """Update profile fields: full_name, email, bio, avatar_color. Never the role or status."""
+    allowed = {"full_name", "email", "bio", "avatar_color"}
     updates = {k: v for k, v in kwargs.items() if k in allowed}
     if not updates:
         return False
 
     conn = get_conn()
-    cur = conn.execute("SELECT username FROM users WHERE id = ?", (user_id,))
-    target_row = cur.fetchone()
-    if target_row:
-        uname = target_row["username"]
-        # Enforce single admin rules
-        if is_admin_username(uname):
-            if "role" in updates and updates["role"] != "admin":
-                updates["role"] = "admin"  # cannot demote
-        else:
-            if updates.get("role") == "admin":
-                updates["role"] = "user"  # cannot promote others to admin
-
     url = get_server_url()
     if url:
         try:
@@ -1660,13 +1409,12 @@ def update_user(user_id: int, **kwargs) -> bool:
 
 
 def change_password_ex(user_id: int, new_password: str, current_password: str = "",
-                       totp_code: str = "", admin_reset: bool = False) -> Tuple[bool, str]:
+                       totp_code: str = "") -> Tuple[bool, str]:
     """Change a user's password. Returns (ok, message); nothing changes locally unless ok.
 
     Self-service changes must supply the current password (admin accounts also a TOTP code, which
-    only the server can check). `admin_reset=True` is for an administrator resetting someone else's
-    password; the server decides whether the session is allowed to do that. A server rejection is
-    reported to the caller instead of being swallowed (SEC-03).
+    only the server can check). A server rejection is reported to the caller instead of being
+    swallowed (SEC-03).
     """
     url = get_server_url()
     if url:
@@ -1692,12 +1440,11 @@ def change_password_ex(user_id: int, new_password: str, current_password: str = 
             _apply_local_password(user_id, new_password)
             return True, ""
 
-    if not admin_reset:
-        if not current_password:
-            return False, "Current password is required."
-        row = get_conn().execute("SELECT password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
-        if not row or not _verify_password(current_password, row["password_hash"]):
-            return False, "Current password is incorrect."
+    if not current_password:
+        return False, "Current password is required."
+    row = get_conn().execute("SELECT password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
+    if not row or not _verify_password(current_password, row["password_hash"]):
+        return False, "Current password is incorrect."
     _apply_local_password(user_id, new_password)
     return True, ""
 
@@ -1709,14 +1456,40 @@ def _apply_local_password(user_id: int, new_password: str) -> None:
     conn.commit()
 
 
+def change_username(user_id: int, new_username: str, current_password: str) -> Tuple[bool, str]:
+    """Change the sign-in name of an account on this device. Returns (ok, message)."""
+    if get_server_url():
+        return False, "This account is on a cloud server, which does not allow changing the username."
+    name = (new_username or "").strip()
+    if len(name) < 3 or len(name) > 64 or any(ch.isspace() or not ch.isprintable() for ch in name):
+        return False, "Use 3 to 64 characters without spaces."
+    conn = get_conn()
+    row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
+    if not row or not _verify_password(current_password or "", row["password_hash"]):
+        return False, "Current password is incorrect."
+    if conn.execute("SELECT 1 FROM users WHERE id != ? AND (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?))",
+                    (user_id, name, name)).fetchone():
+        return False, "Another account already uses that name."
+    try:
+        conn.execute("UPDATE users SET username = ? WHERE id = ?", (name, user_id))
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        return False, "Another account already uses that name."
+    return True, ""
+
+
 def change_password(user_id: int, new_password: str, current_password: str = "",
-                    totp_code: str = "", admin_reset: bool = False) -> bool:
+                    totp_code: str = "") -> bool:
     """Boolean wrapper around change_password_ex."""
-    return change_password_ex(user_id, new_password, current_password, totp_code, admin_reset)[0]
+    return change_password_ex(user_id, new_password, current_password, totp_code)[0]
 
 
-def soft_delete_user(user_id: int) -> Tuple[bool, str]:
+def soft_delete_user(user_id: int, password: str = "") -> Tuple[bool, str]:
     """
+    With a cloud server, the server deletes the account first (it needs the password); if it
+    refuses or cannot be reached, nothing changes here either.
+
     Schedule a user account for deletion with a 30-day recovery grace period.
     The user can log back in within 30 days to automatically restore and recover their account.
     """
@@ -1725,15 +1498,20 @@ def soft_delete_user(user_id: int) -> Tuple[bool, str]:
     target = cur.fetchone()
     if not target:
         return False, "User not found."
-    if is_admin_username(target["username"]):
-        return False, "The exclusive Admin account cannot be deleted. You can reassign the admin username in Settings first."
 
     url = get_server_url()
     if url:
         try:
-            requests.delete(f"{url}/api/admin/users/{user_id}?hard=false", headers=_get_api_headers(), timeout=6)
-        except Exception:
-            pass
+            resp = requests.delete(f"{url}/api/account", json={"password": password},
+                                   headers=_get_api_headers(), timeout=10)
+        except requests.RequestException:
+            return False, "The cloud server could not be reached, so nothing was deleted. Try again when you are online."
+        if resp.status_code != 200:
+            try:
+                reason = (resp.json() or {}).get("error") or ""
+            except ValueError:
+                reason = ""
+            return False, reason or f"The server refused to delete the account (HTTP {resp.status_code})."
 
     now = datetime.now()
     scheduled_until = now + timedelta(days=30)
@@ -1793,127 +1571,17 @@ def clean_expired_deleted_accounts() -> int:
     expired = cur.fetchall()
     count = 0
     for u in expired:
-        if not is_admin_username(u["username"]):
-            hard_delete_user(u["id"])
-            count += 1
+        hard_delete_user(u["id"])
+        count += 1
     return count
 
 
 def hard_delete_user(user_id: int) -> bool:
-    """Permanently delete a user and all their data."""
+    """Permanently delete a user and all their data from this computer."""
     conn = get_conn()
-    cur = conn.execute("SELECT username FROM users WHERE id = ?", (user_id,))
-    target = cur.fetchone()
-    if target and is_admin_username(target["username"]):
-        return False  # Protected admin account cannot be deleted
-
-    url = get_server_url()
-    if url:
-        try:
-            requests.delete(f"{url}/api/admin/users/{user_id}?hard=true", headers=_get_api_headers(), timeout=6)
-        except Exception:
-            pass
-
     conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
     conn.commit()
     return True
-
-
-def bulk_update_users_active(user_ids: List[int], is_active: int, exclude_user_id: Optional[int] = None) -> int:
-    """
-    Bulk update active status (enable/disable) for multiple users.
-    Protects admin accounts and optionally exclude_user_id.
-    """
-    if not user_ids:
-        return 0
-    clean_ids = []
-    for uid in user_ids:
-        try:
-            u_int = int(uid)
-            if exclude_user_id and u_int == exclude_user_id:
-                continue
-            clean_ids.append(u_int)
-        except (ValueError, TypeError):
-            continue
-
-    if not clean_ids:
-        return 0
-
-    url = get_server_url()
-    if url:
-        try:
-            requests.post(
-                f"{url}/api/admin/users/bulk-status",
-                json={"user_ids": clean_ids, "is_active": 1 if is_active else 0},
-                headers=_get_api_headers(),
-                timeout=10
-            )
-        except Exception:
-            pass
-
-    conn = get_conn()
-    cur = conn.cursor()
-    updated = 0
-    for uid in clean_ids:
-        cur.execute("SELECT username FROM users WHERE id = ?", (uid,))
-        r = cur.fetchone()
-        if not r:
-            continue
-        if is_admin_username(r["username"]) and not is_active:
-            continue  # cannot disable protected admin
-        cur.execute("UPDATE users SET is_active = ? WHERE id = ?", (1 if is_active else 0, uid))
-        updated += 1
-    conn.commit()
-    return updated
-
-
-def bulk_delete_users(user_ids: List[int], hard: bool = True, exclude_user_id: Optional[int] = None) -> int:
-    """
-    Bulk delete multiple users.
-    Protects admin accounts and optionally exclude_user_id.
-    """
-    if not user_ids:
-        return 0
-    clean_ids = []
-    for uid in user_ids:
-        try:
-            u_int = int(uid)
-            if exclude_user_id and u_int == exclude_user_id:
-                continue
-            clean_ids.append(u_int)
-        except (ValueError, TypeError):
-            continue
-
-    if not clean_ids:
-        return 0
-
-    url = get_server_url()
-    if url:
-        try:
-            requests.post(
-                f"{url}/api/admin/users/bulk-delete",
-                json={"user_ids": clean_ids, "hard": hard},
-                headers=_get_api_headers(),
-                timeout=10
-            )
-        except Exception:
-            pass
-
-    conn = get_conn()
-    cur = conn.cursor()
-    deleted = 0
-    for uid in clean_ids:
-        cur.execute("SELECT username FROM users WHERE id = ?", (uid,))
-        r = cur.fetchone()
-        if not r or is_admin_username(r["username"]):
-            continue
-        if hard:
-            cur.execute("DELETE FROM users WHERE id = ?", (uid,))
-        else:
-            cur.execute("UPDATE users SET is_active = 0 WHERE id = ?", (uid,))
-        deleted += 1
-    conn.commit()
-    return deleted
 
 
 # ── Preferences ────────────────────────────────────────────────────────────────
@@ -1961,12 +1629,16 @@ def update_preferences(user_id: int, **kwargs) -> bool:
     if not updates:
         return False
 
+    # API keys and local paths stay on this device; the rest syncs through the outbox,
+    # so a change made offline is uploaded later instead of being lost.
     url = get_server_url()
     if url:
-        try:
-            requests.put(f"{url}/api/users/{user_id}/preferences", json=updates, headers=_get_api_headers(), timeout=6)
-        except Exception:
-            pass
+        from commitmaster import sync_client
+        queued = False
+        for key, value in updates.items():
+            queued |= sync_client.enqueue(get_conn(), user_id, "preference", key, {"value": value})
+        if queued:
+            sync_client.sync_in_background(user_id)
 
     # Encrypt AI API keys before saving locally
     local_updates = dict(updates)
@@ -1993,32 +1665,41 @@ def log_commit(user_id: int, repo_path: str, commit_msg: str,
                files_count: int = 0, commit_hash: str = "",
                status: str = "committed") -> None:
     """Log a commit action."""
-    repo_name = os.path.basename(repo_path.rstrip("/\\"))
-    url = get_server_url()
-    if url:
-        try:
-            requests.post(f"{url}/api/activity/commits", json={
-                "user_id": user_id,
-                "repo_path": repo_path,
-                "repo_name": repo_name,
-                "commit_hash": commit_hash,
-                "commit_msg": commit_msg,
-                "files_count": files_count,
-                "status": status,
-            }, headers=_get_api_headers(), timeout=6)
-        except Exception:
-            pass
+    log_commits(user_id, repo_path, [(commit_msg, files_count, commit_hash)], status)
 
+
+def log_commits(user_id: int, repo_path: str, commits: List[tuple], status: str = "committed") -> None:
+    """Log many commits, each (message, files_count, hash), in one transaction."""
+    import uuid
+    from commitmaster import sync_client
+    if not commits:
+        return
+    repo_name = os.path.basename(repo_path.rstrip("/\\"))
+    rows = [(uuid.uuid4().hex, message, count, sha) for message, count, sha in commits]
     conn = get_conn()
-    conn.execute("""
-        INSERT INTO commit_activity (user_id, repo_path, repo_name, commit_hash, commit_msg, files_count, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-    """, (user_id, repo_path, repo_name, commit_hash, commit_msg, files_count, status))
-    conn.commit()
+    conn.executemany("""
+        INSERT INTO commit_activity (user_id, repo_path, repo_name, commit_hash, commit_msg, files_count, status, sync_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """, [(user_id, repo_path, repo_name, sha, message, count, status, sync_id)
+          for sync_id, message, count, sha in rows])
     if status == "committed":
-        _increment_daily_commits(user_id)
-    else:
-        log_event(user_id, "commit_failed", repo_name=repo_name, detail=commit_msg[:200])
+        conn.execute("""
+            INSERT INTO app_usage (user_id, date, sessions, commits_made) VALUES (?, ?, 0, ?)
+            ON CONFLICT(user_id, date) DO UPDATE SET commits_made = commits_made + excluded.commits_made
+        """, (user_id, datetime.now().strftime("%Y-%m-%d"), len(rows)))
+    # The server gets the repository name only, never the local path.
+    queued = False
+    if get_server_url():
+        for sync_id, message, count, sha in rows:
+            queued |= sync_client.enqueue(conn, user_id, "commit", sync_id, {
+                "repo_name": repo_name, "commit_hash": sha, "message": message,
+                "files_count": count, "status": status}, commit=False)
+    conn.commit()
+    if queued:
+        sync_client.sync_in_background(user_id)
+    if status != "committed":
+        for _sync_id, message, _count, _sha in rows:
+            log_event(user_id, "commit_failed", repo_name=repo_name, detail=message[:200])
 
 
 # ── Analytics events ──────────────────────────────────────────────────────────
@@ -2133,56 +1814,12 @@ def get_metrics_timeseries(days: int = 30, user_id: Optional[int] = None) -> Dic
     return {"dates": dates, "series": series}
 
 
-def get_user_commit_series(days: int = 30, limit: int = 5) -> Dict[str, Any]:
-    """Daily commit counts for the `limit` most active users (for multi-line charts)."""
-    url = get_server_url()
-    if url:
-        try:
-            resp = requests.get(f"{url}/api/metrics/user-commits", params={"days": days, "limit": limit}, headers=_get_api_headers(), timeout=6)
-            if resp.status_code == 200:
-                data = resp.json()
-                if "dates" in data and "series" in data:
-                    return data
-        except Exception:
-            pass
-
-    dates = _day_range(days)
-    idx = {d: i for i, d in enumerate(dates)}
-    conn = get_conn()
-    rows = conn.execute("""
-        SELECT u.username, date(ca.committed_at, 'localtime') d, COUNT(*) c
-        FROM commit_activity ca JOIN users u ON u.id = ca.user_id
-        WHERE ca.status = 'committed' AND date(ca.committed_at, 'localtime') >= ?
-        GROUP BY u.id, d""", (dates[0],)).fetchall()
-    totals: Dict[str, int] = {}
-    per_user: Dict[str, List[int]] = {}
-    for r in rows:
-        if r["d"] not in idx:
-            continue
-        per_user.setdefault(r["username"], [0] * len(dates))[idx[r["d"]]] = r["c"]
-        totals[r["username"]] = totals.get(r["username"], 0) + r["c"]
-    top = sorted(totals, key=totals.get, reverse=True)[:limit]
-    return {"dates": dates, "series": {u: per_user[u] for u in top}}
-
-
-def get_recent_security_events(limit: int = 8) -> List[Dict]:
-    """Latest scans that found security problems or errors (for the admin dashboard)."""
-    url = get_server_url()
-    if url:
-        try:
-            resp = requests.get(f"{url}/api/events/security", params={"limit": limit}, headers=_get_api_headers(), timeout=6)
-            if resp.status_code == 200:
-                evs = resp.json().get("events")
-                if evs is not None:
-                    return evs
-        except Exception:
-            pass
-
-    conn = get_conn()
-    cur = conn.execute("""
-        SELECT e.*, u.username FROM app_events e LEFT JOIN users u ON u.id = e.user_id
-        WHERE e.kind = 'scan' AND (e.security > 0 OR e.errors > 0)
-        ORDER BY e.created_at DESC LIMIT ?""", (limit,))
+def get_recent_security_events(user_id: int, limit: int = 8) -> List[Dict]:
+    """This account's latest scans that found security problems or errors."""
+    cur = get_conn().execute("""
+        SELECT * FROM app_events
+        WHERE user_id = ? AND kind = 'scan' AND (security > 0 OR errors > 0)
+        ORDER BY created_at DESC LIMIT ?""", (user_id, limit))
     return [dict(r) for r in cur.fetchall()]
 
 
@@ -2236,18 +1873,6 @@ def _record_daily_session(user_id: int) -> None:
         pass
 
 
-def _increment_daily_commits(user_id: int) -> None:
-    """Increment daily commit count for a user."""
-    today = datetime.now().strftime("%Y-%m-%d")
-    conn = get_conn()
-    conn.execute("""
-        INSERT INTO app_usage (user_id, date, sessions, commits_made)
-        VALUES (?, ?, 0, 1)
-        ON CONFLICT(user_id, date) DO UPDATE SET commits_made = commits_made + 1
-    """, (user_id, today))
-    conn.commit()
-
-
 def get_usage_stats(user_id: Optional[int] = None, days: int = 30) -> List[Dict]:
     """Get daily usage stats for charts."""
     url = get_server_url()
@@ -2280,52 +1905,6 @@ def get_usage_stats(user_id: Optional[int] = None, days: int = 30) -> List[Dict]
             GROUP BY date ORDER BY date
         """, (since,))
     return [dict(r) for r in cur.fetchall()]
-
-
-def get_dashboard_stats() -> Dict[str, Any]:
-    """Get aggregate stats for the admin dashboard."""
-    url = get_server_url()
-    if url:
-        try:
-            resp = requests.get(f"{url}/api/admin/stats", headers=_get_api_headers(), timeout=6)
-            if resp.status_code == 200:
-                stats = resp.json().get("stats")
-                if stats:
-                    return stats
-        except Exception:
-            pass
-
-    conn = get_conn()
-    stats = {}
-
-    cur = conn.execute("SELECT COUNT(*) FROM users WHERE is_active = 1")
-    stats["total_users"] = cur.fetchone()[0]
-
-    cur = conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'")
-    stats["total_admins"] = cur.fetchone()[0]
-
-    cur = conn.execute("SELECT COUNT(*) FROM commit_activity")
-    stats["total_commits"] = cur.fetchone()[0]
-
-    today = datetime.now().strftime("%Y-%m-%d")
-    cur = conn.execute(
-        "SELECT COUNT(DISTINCT user_id) FROM app_usage WHERE date = ?", (today,))
-    stats["active_today"] = cur.fetchone()[0]
-
-    cur = conn.execute("""
-        SELECT COUNT(*) FROM commit_activity
-        WHERE committed_at >= datetime('now', '-7 days')
-    """)
-    stats["commits_this_week"] = cur.fetchone()[0]
-
-    cur = conn.execute("""
-        SELECT u.username, COUNT(ca.id) as commits
-        FROM users u LEFT JOIN commit_activity ca ON u.id = ca.user_id
-        GROUP BY u.id ORDER BY commits DESC LIMIT 5
-    """)
-    stats["top_committers"] = [dict(r) for r in cur.fetchall()]
-
-    return stats
 
 
 # ── Session tokens ─────────────────────────────────────────────────────────────

@@ -1,7 +1,6 @@
-"""Regression tests for the server security findings SEC-01 .. SEC-05.
+"""Regression tests for the server security fixes (password changes and UTC timestamps).
 
-Every scenario runs against a throw-away server database in a subprocess. A faked Tailscale
-daemon replaces the real one, so nothing here touches a live tailnet.
+Every scenario runs against a throw-away server database in a subprocess.
 """
 import os
 import subprocess
@@ -23,21 +22,6 @@ os.environ["ADMIN_TOTP_SECRET"] = "JBSWY3DPEHPK3PXP"
 import server
 from commitmaster.totp import totp_at
 client = server.app.test_client()
-
-class FakeTailscale:
-    \"\"\"Stands in for the local Tailscale daemon.\"\"\"
-    identities = {}
-    def whois(self, addr):
-        return self.identities.get(addr)
-    def get_tailnet_user(self):
-        return {"LoginName": "owner@example.com", "DisplayName": "Owner"}
-    def get_device_hostname(self):
-        return "owner-pc"
-    def get_tailscale_ip(self):
-        return "100.64.0.1"
-    def get_magic_dns_name(self):
-        return "hub.tailnet.test"
-server.tailscale_service = FakeTailscale()
 
 def register(name, email, password="victim-password-1"):  # nosec - test credential fixture
     r = client.post("/api/auth/register", json={"username": name, "email": email,
@@ -61,111 +45,10 @@ def _run(body: str, timeout: int = 90) -> None:
     with tempfile.TemporaryDirectory() as directory:
         env = os.environ.copy()
         env.update({"DB": os.path.join(directory, "sec.db"), "PYTHONPATH": ROOT})
-        for name in ("COMMITMASTER_TRUST_TAILSCALE_SERVE", "COMMITMASTER_TRUST_LOOPBACK_OWNER"):
-            env.pop(name, None)
         result = subprocess.run([sys.executable, "-c", PREAMBLE + textwrap.dedent(body)],
                                 cwd=ROOT, env=env, capture_output=True, text=True, timeout=timeout)
         if result.returncode != 0 or "ok" not in result.stdout:
             raise AssertionError(f"scenario failed\nstdout:\n{result.stdout}\nstderr:\n{result.stderr[-3000:]}")
-
-
-class TestTailscaleIdentity(unittest.TestCase):
-    def test_01_spoofed_headers_from_the_internet_are_rejected(self):
-        _run("""
-            uid, _ = register("victim", "victim@example.com")
-            url = "/api/users/%d/preferences" % uid
-            for headers in ({"X-Tailscale-Auth": "1"},
-                            {"Tailscale-User-Login": "victim@example.com"},
-                            {"X-Tailscale-Auth": "1", "Tailscale-User-Login": "victim@example.com"}):
-                r = client.get(url, **at("203.0.113.9", **headers))
-                assert r.status_code == 401, (headers, r.status_code, r.get_json())
-            r = client.get("/api/auth/tailscale", **at("203.0.113.9", **{"Tailscale-User-Login": "victim@example.com"}))
-            assert r.status_code == 403, r.get_json()
-            print("ok")
-        """)
-
-    def test_02_tailnet_address_without_daemon_proof_is_rejected(self):
-        _run("""
-            uid, _ = register("victim", "victim@example.com")
-            url = "/api/users/%d/preferences" % uid
-            # Old code trusted any 100.x peer that sent a header. The daemon knows nothing about this peer.
-            r = client.get(url, **at("100.64.0.9", **{"X-Tailscale-Auth": "1", "Tailscale-User-Login": "victim@example.com"}))
-            assert r.status_code == 401, r.get_json()
-            # A public address that merely starts with "100." is not on the tailnet at all.
-            server.tailscale_service.identities["100.200.0.1"] = {"login_name": "victim@example.com"}
-            r = client.get(url, **at("100.200.0.1"))
-            assert r.status_code == 401, r.get_json()
-            print("ok")
-        """)
-
-    def test_03_daemon_verified_peer_is_authenticated_but_never_admin(self):
-        _run("""
-            uid, _ = register("victim", "victim@example.com")
-            other, _ = register("someone", "someone@example.com")
-            server.tailscale_service.identities["100.64.0.9"] = {"login_name": "victim@example.com"}
-            ok = client.get("/api/users/%d/preferences" % uid, **at("100.64.0.9"))
-            assert ok.status_code == 200, ok.get_json()
-            # Not another user's data, and not admin endpoints.
-            assert client.get("/api/users/%d/preferences" % other, **at("100.64.0.9")).status_code == 403
-            assert client.get("/api/admin/users", **at("100.64.0.9")).status_code == 403
-            # Even the administrator's own tailnet identity yields no admin authority by network alone.
-            server.tailscale_service.identities["100.64.0.10"] = {"login_name": "sec-admin@example.com"}
-            r = client.get("/api/admin/users", **at("100.64.0.10"))
-            assert r.status_code in (401, 403), r.status_code
-            print("ok")
-        """)
-
-    def test_04_loopback_header_trust_is_opt_in(self):
-        _run("""
-            uid, _ = register("victim", "victim@example.com")
-            url = "/api/users/%d/preferences" % uid
-            hdr = {"Tailscale-User-Login": "victim@example.com"}
-            assert client.get(url, **at("127.0.0.1", **hdr)).status_code == 401
-            os.environ["COMMITMASTER_TRUST_TAILSCALE_SERVE"] = "1"
-            assert client.get(url, **at("127.0.0.1", **hdr)).status_code == 200
-            # Still not accepted from a non-loopback peer, even with the flag on.
-            assert client.get(url, **at("192.168.1.50", **hdr)).status_code == 401
-            print("ok")
-        """)
-
-
-class TestNetworkJoin(unittest.TestCase):
-    def test_05_claiming_the_admin_email_does_not_grant_membership(self):
-        _run("""
-            r = client.post("/api/network/join", json={"tailscale_login": "sec-admin@example.com",
-                            "node_hostname": "evil", "node_ip": "100.64.0.99"}, **at("203.0.113.9"))
-            body = r.get_json()
-            assert r.status_code == 202 and body["ok"] is False and body["status"] == "pending", (r.status_code, body)
-            conn = server.get_db()
-            rows = conn.execute("SELECT tailscale_login, status, access_type, node_ip FROM network_members").fetchall()
-            assert all(row["status"] != "approved" for row in rows), [dict(x) for x in rows]
-            assert all(row["tailscale_login"].lower() != "sec-admin@example.com" for row in rows)
-            assert all(row["node_ip"] != "100.64.0.99" for row in rows), "client-supplied node_ip was stored"
-            assert conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin' AND LOWER(email) = 'sec-admin@example.com'"
-                                ).fetchone()[0] <= 1
-            print("ok")
-        """)
-
-    def test_06_verified_identity_overrides_claimed_login(self):
-        _run("""
-            server.tailscale_service.identities["100.64.0.7"] = {"login_name": "friend@example.com",
-                                                                  "display_name": "Friend", "hostname": "friend-pc"}
-            r = client.post("/api/network/join", json={"tailscale_login": "sec-admin@example.com"}, **at("100.64.0.7"))
-            body = r.get_json()
-            assert r.status_code == 202 and body["status"] == "pending", body
-            row = server.get_db().execute("SELECT tailscale_login, node_ip FROM network_members").fetchone()
-            assert row["tailscale_login"] == "friend@example.com" and row["node_ip"] == "100.64.0.7", dict(row)
-            print("ok")
-        """)
-
-    def test_07_verified_administrator_is_still_approved(self):
-        _run("""
-            server.tailscale_service.identities["100.64.0.8"] = {"login_name": "sec-admin@example.com"}
-            r = client.post("/api/network/join", json={}, **at("100.64.0.8"))
-            body = r.get_json()
-            assert r.status_code == 200 and body["ok"] is True and body["status"] == "approved", body
-            print("ok")
-        """)
 
 
 class TestPasswordChange(unittest.TestCase):
@@ -188,16 +71,6 @@ class TestPasswordChange(unittest.TestCase):
             assert client.get("/api/users/%d/preferences" % uid, headers=fresh).status_code == 401
             assert client.post("/api/auth/login", json={"username_or_email": "victim", "password": "victim-password-1"}).status_code == 401
             assert client.post("/api/auth/login", json={"username_or_email": "victim", "password": "brand-new-pass"}).status_code == 200
-            print("ok")
-        """)
-
-    def test_09_tailscale_identity_cannot_reset_a_password(self):
-        _run("""
-            uid, _ = register("victim", "victim@example.com", "victim-password-1")
-            server.tailscale_service.identities["100.64.0.9"] = {"login_name": "victim@example.com"}
-            r = client.post("/api/users/%d/password" % uid, json={"new_password": "takeover-pass"}, **at("100.64.0.9"))
-            assert r.status_code == 400, r.get_json()
-            assert client.post("/api/auth/login", json={"username_or_email": "victim", "password": "victim-password-1"}).status_code == 200
             print("ok")
         """)
 
@@ -231,13 +104,43 @@ class TestPasswordChange(unittest.TestCase):
         """)
 
 
+class TestAdminRoutes(unittest.TestCase):
+    def test_disabling_ends_sessions_and_is_audited(self):
+        _run("""
+            _, headers = admin_login()
+            for number, (method, path, off, on) in enumerate((
+                    ("put", "/api/admin/users/%d", {"is_active": 0}, {"is_active": 1}),
+                    ("post", "/api/admin/users/bulk-status", {"is_active": 0}, {"is_active": 1}))):
+                uid, token = register("person%d" % number, "person%d@example.com" % number)
+                auth = {"Authorization": "Bearer " + token}
+                own = "/api/users/%d/preferences" % uid
+                assert client.get(own, headers=auth).status_code == 200
+                url = path % uid if "%" in path else path
+                for body in (off, on):
+                    r = getattr(client, method)(url, json={**body, "user_ids": [uid]}, headers=headers)
+                    assert r.status_code == 200, r.get_json()
+                    assert client.get(own, headers=auth).status_code == 401, "an old session came back to life"
+            r = client.post("/api/settings", json={"key": "default_theme", "value": "x"}, headers=headers)
+            assert r.status_code == 200, r.get_json()
+            actions = {row["action"] for row in server.get_db().execute("SELECT action FROM audit_log")}
+            assert {"enable_user", "disable_user", "change_setting"} <= actions, actions
+            print("ok")
+        """)
+
+    def test_primary_administrator_cannot_be_disabled(self):
+        _run("""
+            admin_id, headers = admin_login()
+            r = client.put("/api/admin/users/%d" % admin_id, json={"is_active": 0}, headers=headers)
+            assert r.status_code == 400, r.get_json()
+            assert client.get("/api/admin/users", headers=headers).status_code == 200
+            print("ok")
+        """)
+
+
 CLIENT_PREAMBLE = """
 import os
 os.environ["COMMITMASTER_DATA_DIR"] = os.environ["DATA"]
-os.environ["COMMITMASTER_LOCAL_ADMIN_DB"] = "0"
 os.environ.pop("COMMITMASTER_SERVER_URL", None)
-from commitmaster import product
-product.activate("user")
 from commitmaster import database as db
 db.init_db()
 uid = db.create_user("carol", "carol@example.com", "Carol", "old-password-1")
@@ -270,9 +173,6 @@ class TestClientPasswordChange(unittest.TestCase):
             ok, msg = db.change_password_ex(uid, "new-password-2", current_password="old-password-1")
             assert ok, msg
             assert can_login("new-password-2") and not can_login("old-password-1")
-            # An administrator reset of someone else's account does not need their current password.
-            assert db.change_password_ex(uid, "reset-password-3", admin_reset=True)[0]
-            assert can_login("reset-password-3")
             print("ok")
         """)
 

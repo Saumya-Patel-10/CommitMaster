@@ -1,4 +1,4 @@
-# CommitMaster v1.0
+# CommitMaster
 
 [![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-Not%20published%20this%20revision-lightgrey.svg?logo=windows)](https://apps.microsoft.com/)
 [![Platform Windows](https://img.shields.io/badge/platform-Windows%2011%20%7C%2010-0078d4.svg)](https://microsoft.com/windows)
@@ -8,11 +8,11 @@
 [![Security Audited](https://img.shields.io/badge/Security-20--Point%20Hardened-blue.svg)]()
 [![License MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE.txt)
 
-**CommitMaster** is a privacy-first **Windows Git companion and developer session monitor**. It is one app for everyone: it tracks IDE sessions, inspects changes before you commit, and can draft Conventional Commits with a local model. Administrators sign in on the same screen and get the admin console.
+**CommitMaster** is a privacy-first **Windows Git companion and developer session monitor**. It is one app for everyone: it tracks IDE sessions, inspects changes before you commit, and can draft Conventional Commits with a local model. Administration is a separate terminal program that is never packaged with the app.
 
-The user package keeps the existing Store identity: Name `SaumyaPatel.CommitMaster`, Publisher `CN=7522A476-A1F1-4D1A-80FA-BEFE0A4BF5F8`, version `1.1.0.0`, executable `CommitMaster-User.exe`. No MSIX for this revision has been built, and it has not been submitted to the Microsoft Store.
+The user package keeps the existing Store identity: Name `SaumyaPatel.CommitMaster`, Publisher `CN=7522A476-A1F1-4D1A-80FA-BEFE0A4BF5F8`, version `3.1.0.0`, executable `CommitMaster-User.exe`. See [Build, test and install](docs/BUILD_AND_TEST.md).
 
-Whether you work with VS Code, Cursor, Antigravity IDE, PyCharm, or Visual Studio, CommitMaster runs silently in the background, protects you against secret leaks, and guarantees you never lose track of what you changed.
+Whether you work with VS Code, Cursor, Antigravity IDE, PyCharm, or Visual Studio, CommitMaster runs silently in the background, checks for secrets before you commit, and helps you keep track of what you changed.
 
 ---
 
@@ -77,9 +77,9 @@ CommitMaster started as a tray daemon and grew into a Windows desktop applicatio
 - **Featured Toast Overlay**: Custom bottom-right floating notification toast with direct interactive action buttons (`Commit Now`, `Snooze`, `Dismiss`).
 - **Zero OS Duplication**: Eliminates duplicate Windows Action Center balloon popups, keeping developer notifications clean and distraction-free.
 
-### 7. Private admin app
+### 7. Large commits
 
-Account administration opens only when an administrator account signs in with its password (and, with a cloud server, an authenticator code). The admin console can select accounts and disable, enable, or delete them, with confirmation and an audit log. No administrator name, email or password is built into the app, and administrator sessions are never saved on a device.
+One batch can hold thousands of files, as a single commit or as one commit per file. The automated tests cover 1,200 files and 1,200 separate commits, including a push to a test remote. Files that fail the secret check are left out and listed, and the rest is committed.
 
 ### 8. 🐙 Multi-Account GitHub Linking & Web Sign-In
 - **Fast Web Sign-In**: Automatically launches GitHub with pre-filled scopes (`repo`, `user:email`, `read:org`, `workflow`) for instant authorization.
@@ -115,17 +115,14 @@ Account administration opens only when an administrator account signs in with it
 
 ---
 
-## One app, two workspaces
+## The app and the admin terminal
 
-| Account | What opens after sign-in |
+| Program | Who it is for |
 | --- | --- |
-| Standard account | The user workspace |
-| Administrator, signed in with password | The admin console (with a cloud server, after an authenticator code) |
-| Administrator, any other sign-in (Google/GitHub, quick sign-in) | The standard workspace |
+| `python app.py`, or `CommitMaster-User.exe` | Everyone. It has no administrator in it. |
+| `python admin_terminal.py` | The owner. It has its own username and password, and is never included in the EXE or MSIX. |
 
-Run it with `python app.py`, or the Windows executable `CommitMaster-User.exe`. Data lives in `%LOCALAPPDATA%\CommitMaster`. The separate admin and demo apps (and their `CommitMaster-Admin` / `CommitMaster-Demo` data folders) are retired; the app never reads those folders.
-
-Who is an administrator lives only in the account record: on the cloud server (`ADMIN_*` environment variables on the server host), or for a standalone install, set once with `python scripts/grant_admin.py <username>`.
+Data lives in `%LOCALAPPDATA%\CommitMaster`. The old admin and demo apps are retired and the app never reads their folders. With a cloud server, use `python admin_terminal.py --server https://your-server`; the administrator is set by the `ADMIN_*` environment variables on the server host.
 
 ## Getting started from source
 
@@ -138,17 +135,11 @@ pip install -r requirements.txt
 python app.py
 ```
 
-The published GitHub release asset is still `CommitMaster.exe` from tag `v1.1`. That file is an older build. Builds from this tree start at the sign-in screen and contain no administrator details.
+The published GitHub release asset is still `CommitMaster.exe` from tag `v1.1`. That file is an older build.
 
 ## Building
 
-On Windows, with PyInstaller installed, `python build_exe.py` builds the executable under `dist/` and attempts Authenticode signing only when `signtool` and `MSIX_TEST_CERT_PASSWORD` are present. The same command also writes `dist/CommitMaster-v1.0-Windows.zip` and `dist/CommitMaster.zip`. Those zips store the user executable under the filename `CommitMaster.exe`. The file produced by the user build, and by CI, is `dist/CommitMaster-User.exe`. The zips are not an MSIX. To build only the executable without signing or zips:
-
-```powershell
-python -c "from build_exe import build_single; build_single('app.py', 'CommitMaster-User', 'CommitMaster')"
-```
-
-`python build_msix.py` is the user-package packager. It reads `store_identity.json` and expects `dist/CommitMaster-User.exe`. It needs `makeappx.exe`. Signing needs `signtool.exe`. Neither tool ran for this revision, so there is no `CommitMaster.msix` to install or upload. Do not treat a successful executable build as a Store publication.
+`python build_exe.py` makes the portable program, and `python build_msix.py --test-sign` makes the Store package and a copy for testing on your PC. Full steps are in [Build, test and install](docs/BUILD_AND_TEST.md).
 
 ### Store identity
 
@@ -158,10 +149,9 @@ Leave the user package identity unchanged:
 | --- | --- |
 | Name | `SaumyaPatel.CommitMaster` |
 | Publisher | `CN=7522A476-A1F1-4D1A-80FA-BEFE0A4BF5F8` |
-| Version | `1.1.0.0` |
+| Version | `3.1.0.0`, raised for each Store update |
 | Executable | `CommitMaster-User.exe` |
 
-Admin and demo identities are in `package_layout/identities.json`. They use different package names and publishers.
 
 ---
 
@@ -186,7 +176,7 @@ Admin and demo identities are in `package_layout/identities.json`. They use diff
 
 CommitMaster is engineered with a strict **Privacy-First** philosophy:
 - **Code Privacy**: Your source code, commits, and diffs are **never** transmitted to remote clouds unless you explicitly configure a commercial cloud AI provider key.
-- **Local Database**: All accounts, repository bindings, and activity histories reside on your machine in encrypted SQLite storage.
+- **Local Database**: Accounts, repository bindings and activity history are kept in a SQLite file on your PC. Passwords are hashed, and access tokens and API keys are encrypted. The rest of the file is not encrypted.
 - **Zero Telemetry Spyware**: No tracking pixels, external behavioral analytics, or invasive trackers.
 
 ---
