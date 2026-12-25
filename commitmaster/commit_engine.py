@@ -43,12 +43,13 @@ def git(repo_path: str, *args, timeout: int = 30) -> str:
     if args and args[0] == "push" and any(arg == "-f" or str(arg).startswith("+") for arg in args[1:]):
         raise GitError("refusing force push")
     cmd = ["git", "-C", repo_path, *args]
-    log.debug("git %s", " ".join(args))
+    log.debug("git %s", args[0] if args else "")     # never the arguments: they hold emails and messages
     from commitmaster.git_runner import run_process
     try:
         result = run_process(cmd, timeout=timeout)   # stdin closed, prompts off, process tree killed on timeout
-    except FileNotFoundError:
-        raise GitError("git was not found on PATH.  Install Git for Windows first.")
+    except FileNotFoundError as exc:
+        from commitmaster.git_safety import start_failure
+        raise GitError(start_failure(exc))
     if result.timed_out:
         raise GitError(f"git command timed out: {' '.join(args)}")
     if result.returncode != 0:
@@ -61,7 +62,7 @@ def git(repo_path: str, *args, timeout: int = 30) -> str:
 # ── Repo discovery ────────────────────────────────────────────────────────────
 
 def is_git_repo(path: str) -> bool:
-    return os.path.isdir(os.path.join(path, ".git"))
+    return os.path.exists(os.path.join(path, ".git"))      # a file in worktrees and submodules
 
 
 def list_repos(roots: List[str], max_depth: int = 3) -> List[str]:
@@ -156,180 +157,49 @@ def uncommitted_changes(
                 res = [(st, p) for st, p in res if not is_log_file(p)]
             return res
 
-    # 1. First try porcelain=v2 with raw unquoted paths (matching GitHub Desktop)
-    try:
-        out = git(
-            repo_path,
-            "-c", "core.quotepath=false",
-            "status",
-            "--porcelain=v2",
-            "--untracked-files=all",
-            "--ignore-submodules=none",
-        )
-        changes = _parse_porcelain_v2(out, repo_path=repo_path)
-        log.debug("uncommitted_changes (v2) found %d files in %s", len(changes), repo_path)
-        _CHANGES_CACHE[repo_path] = (now, changes)
-        if not track_logs:
-            changes = [(st, p) for st, p in changes if not is_log_file(p)]
-        return changes
-    except GitError:
-        # Resilient fallback to porcelain v1 for older Git installations
-        out = git(
-            repo_path,
-            "-c", "core.quotepath=false",
-            "status",
-            "--porcelain=v1",
-            "--untracked-files=all",
-        )
-        changes = _parse_porcelain_v1(out, repo_path=repo_path)
-        log.debug("uncommitted_changes (v1 fallback) found %d files in %s", len(changes), repo_path)
-        _CHANGES_CACHE[repo_path] = (now, changes)
-        if not track_logs:
-            changes = [(st, p) for st, p in changes if not is_log_file(p)]
-        return changes
+    # -z: exact names, no quoting. --no-renames: a moved file is listed as the deletion and the
+    # addition it really is, so committing "everything" leaves neither half behind.
+    out = git(
+        repo_path, "status", "--porcelain=v2", "-z", "--untracked-files=all",
+        "--ignore-submodules=dirty", "--no-renames", timeout=120)
+    changes = _parse_status(out)
+    log.debug("uncommitted_changes found %d files in %s", len(changes), repo_path)
+    _CHANGES_CACHE[repo_path] = (now, changes)
+    if not track_logs:
+        changes = [(st, p) for st, p in changes if not is_log_file(p)]
+    return list(changes)
 
 
 def _format_xy_status(xy: str) -> str:
-    """Map 2-character Git status code (e.g., '.M', 'M.', 'MM', 'A.', '.D') to human-readable label."""
-    if not xy or len(xy) < 2:
-        return "M"
+    """Map a 2-character Git status code (e.g. '.M', 'A.', '.D') to the label shown to the user."""
     index_st, work_st = xy[0], xy[1]
     if index_st == "U" or work_st == "U" or xy in ("AA", "DD"):
         return "U"
-    if "R" in xy:
-        return "R"
+    if work_st == "D" or index_st == "D":
+        return "D"
     if "A" in xy:
         return "A" if "M" not in xy else "AM"
-    if "D" in xy:
-        return "D"
-    if xy == "MM":
-        return "MM"
-    if "M" in xy:
-        return "M"
-    return xy.strip(".") or "M"
+    return "MM" if xy == "MM" else "M"
 
 
-IGNORED_EXPAND_DIRS = {
-    "node_modules", ".git", ".venv", "venv", "env", "build", "dist",
-    "__pycache__", ".next", ".nuxt", "vendor", "target", ".gradle",
-    ".idea", ".vscode", "coverage", ".pytest_cache", ".mypy_cache",
-    ".cache", "msix_layout"
-}
-
-
-def _expand_dir_files(repo_path: Optional[str], dir_rel_path: str, seen: set) -> List[Tuple[str, str]]:
-    """Expand untracked directory into individual files matching GitHub Desktop's view."""
-    added = []
-    if not repo_path:
-        return added
-    full_path = os.path.join(repo_path, dir_rel_path)
-    if os.path.isdir(full_path):
-        for root, dirs, filenames in os.walk(full_path):
-            # Prune massive dependency, cache, and build directories
-            dirs[:] = [d for d in dirs if d.lower() not in IGNORED_EXPAND_DIRS and not d.startswith(".")]
-            for fn in sorted(filenames):
-                rel = os.path.relpath(os.path.join(root, fn), repo_path).replace("\\", "/")
-                if rel not in seen:
-                    seen.add(rel)
-                    added.append(("??", rel))
-                if len(added) >= 200:
-                    break
-            if len(added) >= 200:
-                break
-    return added
-
-
-def _parse_porcelain_v2(out: str, repo_path: Optional[str] = None) -> List[Tuple[str, str]]:
-    """Parse git status --porcelain=v2 output without dropping any files or paths with spaces."""
-    changes: List[Tuple[str, str]] = []
-    seen = set()
-
-    for line in out.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-
-        line_type = line[:1]
-
-        if line_type == "1":
-            # 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
-            tokens = line.split(" ", 8)
-            if len(tokens) >= 9:
-                xy = tokens[1]
-                path = tokens[8].strip('"')
-                st = _format_xy_status(xy)
-                if path not in seen:
-                    seen.add(path)
-                    changes.append((st, path))
-
-        elif line_type == "2":
-            # 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\t<origPath>
-            tokens = line.split(" ", 9)
-            if len(tokens) >= 10:
-                xy = tokens[1]
-                path_part = tokens[9]
-                new_path = path_part.split("\t")[0].strip('"')
-                st = _format_xy_status(xy)
-                if new_path not in seen:
-                    seen.add(new_path)
-                    changes.append((st, new_path))
-
-        elif line_type == "u":
-            # Unmerged / conflict: u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
-            tokens = line.split(" ", 10)
-            if len(tokens) >= 11:
-                path = tokens[10].strip('"')
-                if path not in seen:
-                    seen.add(path)
-                    changes.append(("U", path))
-
-        elif line_type == "?":
-            # ? <path>
-            path = line[2:].strip().strip('"')
-            if path:
-                if path.endswith("/") or (repo_path and os.path.isdir(os.path.join(repo_path, path))):
-                    expanded = _expand_dir_files(repo_path, path, seen)
-                    if expanded:
-                        changes.extend(expanded)
-                    elif path not in seen:
-                        seen.add(path)
-                        changes.append(("??", path))
-                elif path not in seen:
-                    seen.add(path)
-                    changes.append(("??", path))
-
-    return changes
-
-
-def _parse_porcelain_v1(out: str, repo_path: Optional[str] = None) -> List[Tuple[str, str]]:
-    """Tolerant porcelain v1 parser with clean unquoting and directory expansion."""
-    changes: List[Tuple[str, str]] = []
-    seen = set()
-
-    for line in out.splitlines():
-        if not line or line.startswith("#") or line.startswith("!!"):
-            continue
-        if len(line) < 3:
-            continue
-        status = line[:2]
-        path = line[3:].strip()
-        if " -> " in path:
-            path = path.split(" -> ")[1]
-        path = path.strip('"')
-        st = status.strip() or status
-        if path:
-            if path.endswith("/") or (repo_path and os.path.isdir(os.path.join(repo_path, path))):
-                expanded = _expand_dir_files(repo_path, path, seen)
-                if expanded:
-                    changes.extend(expanded)
-                elif path not in seen:
-                    seen.add(path)
-                    changes.append((st, path))
-            elif path not in seen:
-                seen.add(path)
-                changes.append((st, path))
-
-    return changes
+def _parse_status(out: str) -> List[Tuple[str, str]]:
+    """Parse ``git status --porcelain=v2 -z --no-renames``."""
+    changes: "OrderedDict[str, str]" = OrderedDict()
+    for record in out.split("\0"):
+        kind = record[:1]
+        if kind == "1":                                  # 1 XY sub mH mI mW hH hI path
+            fields = record.split(" ", 8)
+            changes.setdefault(fields[8], _format_xy_status(fields[1]))
+        elif kind == "u":                                # u XY sub m1 m2 m3 mW h1 h2 h3 path
+            changes.setdefault(record.split(" ", 10)[10], "U")
+        elif kind == "?":
+            path = record[2:]
+            # A trailing slash means another repository inside this one. It has its own
+            # history, so its files are not changes of this repository.
+            if path and not path.endswith("/"):
+                # Staged as deleted, then created again: the file is modified, not gone.
+                changes[path] = "M" if changes.get(path) == "D" else "??"
+    return [(status, path) for path, status in changes.items()]
 
 
 def repo_name(repo_path: str) -> str:
@@ -430,11 +300,12 @@ def sanitize_commit_message(message: str) -> str:
 
 
 def stage_and_commit(repo_path: str, files: List[str], message: str, *, confirmed: bool = False,
-                     cancel=None, on_stage=None, on_line=None) -> str:
+                     cancel=None, on_stage=None, on_line=None, acknowledged_secret_paths=()) -> str:
     """Commit exactly the named files after the caller has confirmed that preview."""
     from commitmaster import git_safety
     clean_message = sanitize_commit_message(message) or (message or "").strip()
     summary = git_safety.commit_authorized(repo_path, files, clean_message, confirmed=confirmed,
+                                           acknowledged_secret_paths=acknowledged_secret_paths,
                                            cancel=cancel, on_stage=on_stage, on_line=on_line)
     invalidate_changes_cache(repo_path)
     log.info("Committed in %s: %s", repo_name(repo_path), summary)
@@ -449,6 +320,7 @@ def stage_and_commit_individual(
     cancel=None,
     on_stage=None,
     on_line=None,
+    acknowledged_secret_paths=(),
 ) -> List[Dict[str, str]]:
     """
     Commit each named file with its own message.
@@ -460,42 +332,29 @@ def stage_and_commit_individual(
         raise GitError("No files specified for individual commits.")
 
     from commitmaster import git_safety
-    results: List[Dict[str, str]] = []
-    failures: List[str] = []
-    total = len(file_comments)
-    for index, (file_path, msg) in enumerate(file_comments, start=1):
-        if cancel is not None and cancel.is_set():
-            failures.append("cancelled before " + file_path)
-            break
-        if on_stage:
-            on_stage("committing", f"Commit {index} of {total}: {file_path}")
-        clean_msg = sanitize_commit_message(msg) or (msg or "").strip() or f"chore: update {os.path.basename(file_path)}"
-        try:
-            git_safety.commit_authorized(repo_path, [file_path], clean_msg, confirmed=True,
-                                         cancel=cancel, on_stage=None, on_line=on_line)
-        except OperationCancelled:
-            failures.append(f"{file_path}: cancelled")
-            break
-        except GitError as exc:
-            failures.append(f"{file_path}: {exc}")
-            continue
-        summary = git(repo_path, "log", "-1", "--oneline").strip()
-        commit_hash = summary.split()[0] if summary else ""
-        results.append({
-            "file": file_path,
-            "hash": commit_hash,
-            "summary": summary,
-            "message": clean_msg,
-        })
-        log.info("Committed individually in %s [%s]: %s", repo_name(repo_path), file_path, summary)
-
-    if results:
+    pairs = [(path, sanitize_commit_message(msg) or (msg or "").strip() or f"chore: update {os.path.basename(path)}")
+             for path, msg in file_comments]
+    try:
+        done, problems = git_safety.commit_series_authorized(
+            repo_path, pairs, confirmed=True, acknowledged_secret_paths=acknowledged_secret_paths,
+            cancel=cancel, on_stage=on_stage, on_line=on_line)
+    finally:
         invalidate_changes_cache(repo_path)
+    messages = {path.replace("\\", "/"): msg for path, msg in pairs}
+    results = []
+    for path, sha in done:
+        subject = messages[path].splitlines()[0]
+        results.append({"file": path, "hash": sha[:10], "summary": f"{sha[:10]} {subject}", "message": messages[path]})
+    log.info("Committed %d of %d files separately in %s", len(results), len(pairs), repo_name(repo_path))
 
-    if failures:
-        err = GitError(f"{len(results)} of {len(file_comments)} commits succeeded. Failed: " + "; ".join(failures))
+    if problems:
+        from commitmaster.commit_core import _listing
+        err = GitError(f"{len(results)} of {len(pairs)} commits succeeded. Left out: " + _listing(problems))
         err.results = results          # type: ignore[attr-defined]
+        err.problems = problems        # type: ignore[attr-defined]
         raise err
+    if not results:
+        raise GitError("Nothing to commit: the selected files already match the last commit.")
     return results
 
 
@@ -621,7 +480,7 @@ def push_repo_with_account(
     account: Dict,
     remote: str = "origin",
     branch: Optional[str] = None,
-    timeout: int = 300,
+    timeout: int = 3600,
     *,
     confirmed: bool = False,
     acknowledge_uncertain: bool = False,
@@ -692,7 +551,7 @@ def push_repo_with_account(
 
 
 def push(repo_path: str, remote: str = "origin", branch: Optional[str] = None, *, confirmed: bool = False,
-         acknowledge_uncertain: bool = False, timeout: int = 300, cancel=None, on_stage=None,
+         acknowledge_uncertain: bool = False, timeout: int = 3600, cancel=None, on_stage=None,
          on_line=None) -> "git_safety.PushResult":
     """Push branch to remote. Force push is refused. Outcome is never a silent success."""
     from commitmaster import git_safety
@@ -874,96 +733,134 @@ def file_diff(
             _DIFF_CACHE[cache_key] = (now, res)
             return res
 
-        # If untracked file, display preview of file content
-        full_path = os.path.join(repo_path, file_path)
-        if os.path.exists(full_path) and os.path.isfile(full_path):
-            try:
-                with open(full_path, "r", encoding="utf-8", errors="replace") as f:
-                    content = f.read(max_chars)
-                    lines = content.splitlines()
-                    preview = "\n".join(f"+ {line}" for line in lines[:60])
-                    res = f"--- /dev/null\n+++ b/{norm_file}\n@@ -0,0 +1,{len(lines[:60])} @@\n{preview}"
-                    _DIFF_CACHE[cache_key] = (now, res)
-                    return res
-            except Exception:
-                pass
-        res = "(no changes or binary file)"
+        res = _new_file_preview(repo_path, norm_file, max_chars)
         _DIFF_CACHE[cache_key] = (now, res)
         return res
     except GitError as exc:
         return f"(diff unavailable: {exc})"
 
 
-def get_repo_commit_count(repo_path: str) -> int:
-    """Return total number of commits made in this specific repository."""
+def _new_file_preview(repo_path: str, path: str, max_chars: int) -> str:
+    """An untracked file shown the way a diff would show it (first 60 lines)."""
+    full_path = os.path.join(repo_path, path)
+    if os.path.isfile(full_path):
+        try:
+            with open(full_path, "r", encoding="utf-8", errors="replace") as f:
+                lines = f.read(max_chars).splitlines()[:60]
+            preview = "\n".join(f"+ {line}" for line in lines)
+            return f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n{preview}"
+        except OSError:
+            pass
+    return "(no changes or binary file)"
+
+
+_DIFF_FILE_LIMIT = 4 * 1024 * 1024
+
+
+def file_diffs(repo_path: str, paths: List[str], max_chars: int = 5000):
+    """Yield (path, diff against HEAD) for many files, using one git process per 100 files.
+
+    One process per file made writing messages for 1,000 files take minutes.
+    """
+    for start in range(0, len(paths), 100):
+        batch = [p.replace("\\", "/") for p in paths[start:start + 100]]
+        small = []
+        for path in batch:
+            try:
+                if os.path.getsize(os.path.join(repo_path, path)) <= _DIFF_FILE_LIMIT:
+                    small.append(path)
+            except OSError:
+                small.append(path)                       # deleted: git still has the old content
+        wanted = {f"diff --git a/{p} b/{p}": p for p in small}
+        diffs: Dict[str, str] = {}
+        if small:
+            try:
+                out = git(repo_path, "--literal-pathspecs", "-c", "core.quotePath=false", "diff", "HEAD",
+                          "--unified=3", "--no-renames", "--no-color", "--no-ext-diff", "--src-prefix=a/",
+                          "--dst-prefix=b/", "--", *small, timeout=120)
+                for block in re.split(r"(?m)^(?=diff --git )", out):
+                    path = wanted.get(block.split("\n", 1)[0].rstrip("\r"))
+                    if path:
+                        diffs[path] = block[:max_chars]
+            except GitError:
+                diffs = {p: file_diff(repo_path, p, max_chars) for p in small}      # no commit yet
+        for original, path in zip(paths[start:start + 100], batch):
+            if path not in small:
+                yield original, "(large file, contents not read)"
+            else:
+                yield original, diffs.get(path) or _new_file_preview(repo_path, path, max_chars)
+
+
+def get_repo_commit_count(repo_path: str, on_ready=None) -> Optional[int]:
+    """Commits reachable from HEAD, cached until HEAD moves.
+
+    With ``on_ready`` an uncached count runs on the history worker pool and
+    ``None`` is returned; ``on_ready(n)`` is called from that worker later."""
     if not repo_path or not is_git_repo(repo_path):
         return 0
+    from commitmaster import git_history
     try:
-        out = git(repo_path, "rev-list", "--count", "HEAD").strip()
-        return int(out) if out.isdigit() else 0
+        if on_ready is None:
+            return git_history.commit_count(repo_path) or 0
+        return git_history.commit_count(repo_path, wait=False, on_ready=on_ready)
     except Exception:
         return 0
 
 
+def cached_repo_commit_count(repo_path: str) -> Optional[int]:
+    """The cached count, or ``None`` when it would have to be computed."""
+    if not repo_path or not is_git_repo(repo_path):
+        return 0
+    from commitmaster import git_history
+    try:
+        return git_history.cached_count(repo_path)
+    except Exception:
+        return 0
+
+
+_REC, _FLD = "\x1e", "\x1f"
+
+
 def get_repo_commit_history(repo_path: str, limit: int = 60) -> List[Dict[str, Any]]:
-    """Return list of historical commits for this repository."""
+    """Return list of historical commits for this repository.
+
+    One ``git log --numstat`` call; it used to start one ``git show`` per commit."""
     if not repo_path or not is_git_repo(repo_path):
         return []
     commits = []
     try:
-        delimiter = "---COMMIT_DELIM---"
-        field_sep = "---F_SEP---"
-        fmt = f"{delimiter}%H{field_sep}%h{field_sep}%an{field_sep}%ae{field_sep}%ar{field_sep}%ad{field_sep}%s{field_sep}%b"
-        out = git(repo_path, "log", f"-n{limit}", f"--pretty=format:{fmt}", "--date=short")
-        parts = out.split(delimiter)
-        for part in parts:
-            part = part.strip()
-            if not part:
+        fmt = _REC + _FLD.join(["%H", "%h", "%an", "%ae", "%ar", "%ad", "%s", "%b"]) + _FLD
+        out = git(repo_path, "log", f"-n{int(limit)}", "--numstat", f"--pretty=format:{fmt}", "--date=short")
+        for part in out.split(_REC):
+            fields = part.split(_FLD)
+            if len(fields) < 9:
                 continue
-            fields = part.split(field_sep)
-            if len(fields) >= 7:
-                full_h = fields[0].strip()
-                short_h = fields[1].strip()
-                author = fields[2].strip()
-                email = fields[3].strip()
-                rel_date = fields[4].strip()
-                iso_date = fields[5].strip()
-                subject = fields[6].strip()
-                body = fields[7].strip() if len(fields) > 7 else ""
-
-                files_stat = []
-                try:
-                    numstat = git(repo_path, "show", "--numstat", "--format=", full_h)
-                    for nline in numstat.splitlines():
-                        nline = nline.strip()
-                        if not nline:
-                            continue
-                        ntoks = nline.split("\t", 2)
-                        if len(ntoks) == 3:
-                            add_s, del_s, fpath = ntoks
-                            files_stat.append({
-                                "path": fpath,
-                                "added": int(add_s) if add_s.isdigit() else 0,
-                                "removed": int(del_s) if del_s.isdigit() else 0,
-                            })
-                except Exception:
-                    pass
-
-                commits.append({
-                    "hash": full_h,
-                    "short_hash": short_h,
-                    "author": author,
-                    "author_email": email,
-                    "date_relative": rel_date,
-                    "date": iso_date,
-                    "subject": subject,
-                    "body": body,
-                    "full_message": f"{subject}\n\n{body}".strip() if body else subject,
-                    "files": files_stat,
-                    "files_count": len(files_stat),
-                    "total_added": sum(f["added"] for f in files_stat),
-                    "total_removed": sum(f["removed"] for f in files_stat),
-                })
+            full_h, short_h, author, email, rel_date, iso_date, subject, body = (f.strip() for f in fields[:8])
+            files_stat = []
+            for nline in _FLD.join(fields[8:]).splitlines():
+                ntoks = nline.strip().split("\t", 2)
+                if len(ntoks) == 3:
+                    add_s, del_s, fpath = ntoks
+                    files_stat.append({
+                        "path": fpath,
+                        "added": int(add_s) if add_s.isdigit() else 0,
+                        "removed": int(del_s) if del_s.isdigit() else 0,
+                    })
+            commits.append({
+                "hash": full_h,
+                "short_hash": short_h,
+                "author": author,
+                "author_email": email,
+                "date_relative": rel_date,
+                "date": iso_date,
+                "subject": subject,
+                "body": body,
+                "full_message": f"{subject}\n\n{body}".strip() if body else subject,
+                "files": files_stat,
+                "files_count": len(files_stat),
+                "total_added": sum(f["added"] for f in files_stat),
+                "total_removed": sum(f["removed"] for f in files_stat),
+            })
     except Exception as exc:
         log.debug("Error reading commit history for %s: %s", repo_path, exc)
     return commits

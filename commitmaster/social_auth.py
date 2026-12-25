@@ -233,8 +233,8 @@ class GitHubAuthDialog:
 
         self._submit_btn = tk.Button(
             act_row, text="🐙 Connect & Continue", font=FONTS["heading_sm"],
-            bg=COLORS["accent"], fg="#ffffff",
-            activebackground=COLORS["accent_hover"], activeforeground="#ffffff",
+            bg=COLORS["accent"], fg=COLORS["text_on_accent"],
+            activebackground=COLORS["accent_hover"], activeforeground=COLORS["text_on_accent"],
             relief="flat", bd=0, cursor="hand2", padx=18, pady=8,
             command=self._submit
         )

@@ -8,6 +8,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from commitmaster import ui_kit
 
 from commitmaster import commit_engine, file_inspector
 from commitmaster.commit_engine import git
@@ -118,7 +119,7 @@ class TestNewFeatures(unittest.TestCase):
         import tkinter as tk
         from commitmaster.navigation import install_smooth_scroll, Autoscroller
 
-        r = tk.Tk()
+        r = ui_kit.new_root()
         r.withdraw()
         cv = tk.Canvas(r, yscrollincrement=1)
         f = tk.Frame(cv)
@@ -151,7 +152,7 @@ class TestNewFeatures(unittest.TestCase):
         import tkinter as tk
         from commitmaster.navigation import install_smooth_scroll
 
-        r = tk.Tk()
+        r = ui_kit.new_root()
         r.withdraw()
         cv = tk.Canvas(r, yscrollincrement=1)
         f = tk.Frame(cv)

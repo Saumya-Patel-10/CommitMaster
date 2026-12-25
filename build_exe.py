@@ -1,292 +1,155 @@
-"""
-Build three standalone Windows executables with PyInstaller:
+"""Build the CommitMaster Windows program with PyInstaller.
 
-  1. CommitMaster-User.exe  from app.py, product "user"
-  2. CommitMaster-Admin.exe from admin_app.py, product "admin"
-  3. CommitMaster-Demo.exe  from demo_app.py, product "demo"
+    python build_exe.py        dist/CommitMaster-User.exe (one portable file) and dist/CommitMaster.zip
 
-The user build excludes the admin and demo modules. Signing and MSIX packaging
-are separate steps and are not performed unless the Windows signing tools and
-MSIX_TEST_CERT_PASSWORD are present. This module does not publish to the Store.
+There is one app for everyone. The server, the admin terminal, databases, session files, keys,
+avatars and config are never packaged; check_contents() fails the build if one is found.
+build_msix.py uses the same function to make the Store package.
 """
+import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import zipfile
-from typing import Optional
+from typing import Iterable, List
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
+DIST_DIR = os.path.join(APP_DIR, "dist")
+WORK_DIR = os.path.join(APP_DIR, "build")
 
+FORBIDDEN = re.compile(
+    r"(^|[\\/])(server|migrate_to_server|backup_server_db)(\.pyc?)?$"
+    r"|(^|[\\/.])(admin_terminal|admin_console|admin_portal|admin_client)(\.pyc?)?$"
+    r"|(^|[\\/])(\.session_token|\.admin_[a-z_]+|\.secret_key|\.server_secret_key|\.commitmaster_accounts\.json"
+    r"|admin_terminal[a-z_]*\.jsonl?|config\.json|avatars|tests)([\\/]|$)"
+    r"|commitmaster.*\.(db|db-wal|db-shm|log)$|(?<!certifi[\\/]cacert)\.(pfx|pem|key)$", re.I)
 
-def _stage_public_assets() -> str:
-    """Copy assets for the public build, excluding per-user avatars (private data)."""
-    dest = os.path.join(APP_DIR, "build", "public_assets")
-    if os.path.exists(dest):
-        import stat
-        def _err(func, path, exc):
-            try:
-                os.chmod(path, stat.S_IWRITE)
-                func(path)
-            except Exception:
-                pass
-        shutil.rmtree(dest, onerror=_err)
-    if not os.path.exists(dest):
-        shutil.copytree(os.path.join(APP_DIR, "assets"), dest,
-                    ignore=shutil.ignore_patterns("avatars"))
-    return dest
+README_TXT = """CommitMaster {version}
 
+1. Put CommitMaster.exe in any folder and double-click it.
+2. It opens at the sign-in screen. Create an account, or sign in to yours.
+3. Git for Windows must be installed: https://git-scm.com/download/win
 
-def build_single(target_script: str, exe_name: str, description: str, icon_file: str = "icon_user.ico", version_file: Optional[str] = None, product: str = "user") -> str:
-    print(f"\n[{description}] Compiling {exe_name}...")
-    is_admin_build = product == "admin"
-    assets_src = os.path.join(APP_DIR, "assets") if is_admin_build else _stage_public_assets()
-    cmd = [
-        sys.executable, "-m", "PyInstaller",
-        "--noconfirm",
-        "--onefile",
-        "--noconsole",
-        "--name", exe_name,
-        "--add-data", f"{assets_src};assets",
-    ]
-    if product == "admin":
-        cmd += ["--hidden-import", "admin_app",
-                "--hidden-import", "commitmaster.admin_portal",
-                "--hidden-import", "commitmaster.admin_client",
-                "--exclude-module", "demo_app",
-                "--exclude-module", "server"]
-    elif product == "demo":
-        cmd += ["--hidden-import", "demo_app",
-                "--exclude-module", "admin_app",
-                "--exclude-module", "commitmaster.admin_portal",
-                "--exclude-module", "commitmaster.admin_client",
-                "--exclude-module", "server"]
-    else:
-        cmd += ["--exclude-module", "admin_app",
-                "--exclude-module", "commitmaster.admin_portal",
-                "--exclude-module", "commitmaster.admin_client",
-                "--exclude-module", "demo_app",
-                "--exclude-module", "server"]
-    cmd += ["--hidden-import", "commitmaster.product",
-            "--hidden-import", "commitmaster.git_safety",
-            "--hidden-import", "commitmaster.user_mode",
-            "--hidden-import", "commitmaster.totp"]
-    cmd += [
-        "--hidden-import", "commitmaster.edition",
-        "--hidden-import", "commitmaster.ai_setup",
-        "--hidden-import", "commitmaster.setup_wizard",
-        "--hidden-import", "pystray",
-        "--hidden-import", "pystray._win32",
-        "--hidden-import", "PIL",
-        "--hidden-import", "PIL.Image",
-        "--hidden-import", "PIL.ImageTk",
-        "--hidden-import", "PIL.ImageDraw",
-        "--hidden-import", "winreg",
-        "--hidden-import", "psutil",
-        "--collect-all", "requests",
-        "--collect-all", "urllib3",
-        "--collect-all", "certifi",
-        "--collect-all", "charset_normalizer",
-        "--collect-all", "idna",
-        "--hidden-import", "sqlite3",
-        "--collect-all", "plyer",
-        "--hidden-import", "plyer.platforms.win.notification",
-        "--hidden-import", "commitmaster",
-        "--hidden-import", "commitmaster.account_manager",
-        "--hidden-import", "commitmaster.ai_messages",
-        "--hidden-import", "commitmaster.app_styles",
-        "--hidden-import", "commitmaster.avatar_utils",
-        "--hidden-import", "commitmaster.charts",
-        "--hidden-import", "commitmaster.commit_composer",
-        "--hidden-import", "commitmaster.commit_engine",
-        "--hidden-import", "commitmaster.config",
-        "--hidden-import", "commitmaster.database",
-        "--hidden-import", "commitmaster.file_inspector",
-        "--hidden-import", "commitmaster.flow",
-        "--hidden-import", "commitmaster.forgot_password_dialog",
-        "--hidden-import", "commitmaster.github_account_dialog",
-        "--hidden-import", "commitmaster.github_service",
-        "--hidden-import", "commitmaster.ide_selector",
-        "--hidden-import", "commitmaster.issue_view",
-        "--hidden-import", "commitmaster.logger",
-        "--hidden-import", "commitmaster.login_window",
-        "--hidden-import", "commitmaster.navigation",
-        "--hidden-import", "commitmaster.notification_toast",
-        "--hidden-import", "commitmaster.otp_service",
-        "--hidden-import", "commitmaster.paths",
-        "--hidden-import", "commitmaster.pattern_utils",
-        "--hidden-import", "commitmaster.reminder_service",
-        "--hidden-import", "commitmaster.repo_analyzer",
-        "--hidden-import", "commitmaster.session_monitor",
-        "--hidden-import", "commitmaster.settings_ui",
-        "--hidden-import", "commitmaster.social_auth",
-        "--hidden-import", "commitmaster.startup_manager",
-        "--hidden-import", "commitmaster.tray_manager",
-        "--hidden-import", "commitmaster.ui",
-        "--hidden-import", "commitmaster.user_dashboard",
-        "--hidden-import", "commitmaster.windows_integration",
-    ]
+Windows may show "Windows protected your PC", because this file is not signed by a
+certificate authority. Choose "More info", then "Run anyway", only if you got the file
+from a source you trust. The Microsoft Store version does not show this message.
 
-    if version_file:
-        ver_path = os.path.join(APP_DIR, version_file)
-        if os.path.exists(ver_path):
-            cmd.extend(["--version-file", ver_path])
-
-    icon_path = os.path.join(APP_DIR, icon_file)
-    if not os.path.exists(icon_path):
-        icon_path = os.path.join(APP_DIR, "icon.ico")
-    if os.path.exists(icon_path):
-        cmd.extend(["--icon", icon_path])
-
-    cmd.append(target_script)
-
-    result = subprocess.run(cmd, cwd=APP_DIR)
-    if result.returncode != 0:
-        print(f"[ERROR] Failed to compile {exe_name}.")
-        sys.exit(1)
-
-    out_path = os.path.join(APP_DIR, "dist", f"{exe_name}.exe")
-    print(f"[OK] {exe_name} created successfully at: {out_path}")
-    return out_path
-
-
-def main():
-    print("=" * 65)
-    print("      CommitMaster — Standalone Packaging & Build System")
-    print("=" * 65)
-
-    # 1. Build Public User App for Microsoft Store / Public Release
-    user_exe = build_single(
-        target_script="app.py",
-        exe_name="CommitMaster-User",
-        description="1/3: Public User Application",
-        icon_file="icon_user.ico",
-        version_file="version_info.txt",
-        product="user",
-    )
-
-    # Digitally sign user_exe with Authenticode cert to prevent SmartScreen/AV blocks
-    _sign_executable(user_exe)
-
-    # 2. Build Private Admin Application for Saumya
-    admin_exe = build_single(
-        target_script="admin_app.py",
-        exe_name="CommitMaster-Admin",
-        description="2/3: Private Admin App",
-        icon_file="icon_admin.ico",
-        version_file="version_info_admin.txt",
-        product="admin",
-    )
-    demo_exe = build_single(
-        target_script="demo_app.py",
-        exe_name="CommitMaster-Demo",
-        description="3/3: Demo / Staging App",
-        icon_file="icon_demo.ico",
-        version_file="version_info.txt",
-        product="demo",
-    )
-    _sign_executable(admin_exe)
-
-    # 3. Create public release ZIP archives (with anti-block launcher and cert helper)
-    _create_release_zips(user_exe)
-
-    print("\n" + "=" * 65)
-    print("BUILD SUMMARY:")
-    print(f"  • Public user binary : {user_exe}")
-    print(f"  • Private admin binary : {admin_exe}")
-    print(f"  • Demo binary : {demo_exe}")
-    print("=" * 65)
-    print("Store publication uses only the user package. Admin and demo are separate identities.")
-
-
-def _sign_executable(exe_path: str) -> None:
-    """Digitally sign an executable with Authenticode certificate if signtool is present."""
-    if not os.path.exists(exe_path):
-        return
-    from build_msix import find_windows_kit_tool, TEST_CERT_PFX, TEST_CERT_PWD, ensure_test_certificate
-    if not TEST_CERT_PWD:
-        print(f"[WARN] MSIX_TEST_CERT_PASSWORD is unset. {os.path.basename(exe_path)} was not signed.")
-        return
-    signtool = find_windows_kit_tool("signtool.exe")
-    if not signtool:
-        return
-    ensure_test_certificate("CN=7522A476-A1F1-4D1A-80FA-BEFE0A4BF5F8")
-    if not os.path.exists(TEST_CERT_PFX):
-        return
-    cmd = [signtool, "sign", "/fd", "SHA256", "/a", "/f", TEST_CERT_PFX, "/p", TEST_CERT_PWD, exe_path]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode == 0:
-        print(f"[SIGN] Digitally signed {os.path.basename(exe_path)} with Authenticode certificate.")
-    else:
-        print(f"[WARN] Could not sign {os.path.basename(exe_path)}: {res.stderr or res.stdout}")
-
-
-def _create_release_zips(user_exe: str) -> None:
-    """Pack clean, virus-shielded zip archives containing the executable and helper launchers."""
-    dist_dir = os.path.join(APP_DIR, "dist")
-    readme_txt_path = os.path.join(dist_dir, "README.txt")
-    with open(readme_txt_path, "w", encoding="utf-8") as f:
-        f.write(
-"""========================================================================
-CommitMaster v1.0 — Intelligent Git Companion & Session Monitor
-========================================================================
-
-HOW TO RUN:
-1. Extract this entire zip file to any folder on your PC.
-2. Double-click the user executable in this zip (stored here as CommitMaster.exe).
-   It is the public user app and does not open an admin portal.
-3. Sign in or create an account to start tracking repositories.
-
-WINDOWS DEFENDER & SMARTSCREEN NOTE:
-Because CommitMaster is an independently published open-source developer tool,
-Windows Defender SmartScreen may display:
-"Windows protected your PC — Microsoft Defender SmartScreen prevented an unrecognized app from starting."
-
-TO RUN:
-- Click "More info"
-- Click "Run anyway"
-(Or right-click 'Install_Certificate.bat' and select 'Run as administrator' once to permanently trust the application certificate).
-
-PRIVACY & SECURITY GUARANTEE:
-- 100% Offline Local AI & local SQLite database.
-- Zero telemetry, no spyware, no secret data harvesting.
-- MIT Licensed.
-========================================================================
+Your accounts and settings stay on this PC, in %LOCALAPPDATA%\\CommitMaster.
+To remove the app, delete CommitMaster.exe. Delete that folder too if you also want
+to remove your accounts and settings.
 """
-        )
 
-    # Staged files to include in zip
-    files_to_pack = [
-        (user_exe, "CommitMaster.exe"),
-        (readme_txt_path, "README.txt"),
-    ]
-    for src_name, zip_name in [
-        ("README.md", "README.md"),
-        ("Install_Certificate.bat", "Install_Certificate.bat"),
-        ("Launch_CommitMaster.bat", "Launch_CommitMaster.bat"),
-        ("dist/CommitMaster-TestCert.cer", "CommitMaster-TestCert.cer"),
-    ]:
-        full_src = os.path.join(APP_DIR, src_name)
-        if os.path.exists(full_src):
-            files_to_pack.append((full_src, zip_name))
 
-    zip_v1 = os.path.join(dist_dir, "CommitMaster-v1.0-Windows.zip")
-    zip_gen = os.path.join(dist_dir, "CommitMaster.zip")
+def app_version() -> str:
+    with open(os.path.join(APP_DIR, "store_identity.json"), encoding="utf-8") as handle:
+        return json.load(handle)["version"]
 
-    for target_zip in (zip_v1, zip_gen):
+
+def check_contents(names: Iterable[str]) -> None:
+    """Stop the build if anything private or administrative is inside the package."""
+    bad: List[str] = sorted({n for n in names if FORBIDDEN.search(n)})
+    if bad:
+        raise SystemExit("[ERROR] These files must not be in the package: " + ", ".join(bad[:10]))
+
+
+def bundled_names(exe_path: str) -> List[str]:
+    """Every file and Python module inside a PyInstaller program."""
+    from PyInstaller.archive.readers import CArchiveReader
+    archive = CArchiveReader(exe_path)
+    names = list(archive.toc)
+    for name in archive.toc:
+        if name.lower().endswith(".pyz"):
+            names += list(archive.open_embedded_archive(name).toc)
+    return names
+
+
+def _version_file(folder: str) -> str:
+    """version_info.txt with the version from store_identity.json, so the two cannot differ."""
+    version = app_version()
+    with open(os.path.join(APP_DIR, "version_info.txt"), encoding="utf-8") as handle:
+        text = handle.read()
+    text = re.sub(r"(filevers|prodvers)=\([\d, ]+\)", rf"\1=({', '.join(version.split('.'))})", text)
+    text = re.sub(r"('(?:File|Product)Version', ')[\d.]+", rf"\g<1>{version}", text)
+    path = os.path.join(folder, "version_info.txt")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return path
+
+
+def remove_tree(folder: str) -> None:
+    """Delete one of this script's own output folders, including read-only files."""
+    def writable(func, path, _error):
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+    if os.path.exists(folder):
         try:
-            with zipfile.ZipFile(target_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-                for f_src, f_arc in files_to_pack:
-                    zf.write(f_src, f_arc)
-            print(f"[OK] Release ZIP archive created: {target_zip}")
-        except Exception as exc:
-            print(f"[WARN] Failed to write {target_zip}: {exc}")
+            shutil.rmtree(folder, onerror=writable)
+        except OSError as error:
+            raise SystemExit(f"[ERROR] {folder} is in use ({error}). Close CommitMaster and run this again.")
+
+
+def _stage_assets(folder: str) -> str:
+    """Copy the assets without per-user avatars, which are private data."""
+    target = os.path.join(folder, "assets")
+    shutil.copytree(os.path.join(APP_DIR, "assets"), target, ignore=shutil.ignore_patterns("avatars"))
+    return target
+
+
+def build_single(target_script: str, exe_name: str, description: str = "CommitMaster",
+                 icon_file: str = "icon_user.ico", *, folder_build: bool = False) -> str:
+    """Compile the app and return the path of the .exe (inside its own folder for folder_build)."""
+    if subprocess.run([sys.executable, "-c", "import PyInstaller"], capture_output=True).returncode:
+        raise SystemExit("[ERROR] PyInstaller is missing. Run: python -m pip install pyinstaller")
+    work = os.path.join(WORK_DIR, "folder" if folder_build else "onefile")
+    remove_tree(work)                         # always a fresh build
+    os.makedirs(work)
+    dist = os.path.join(work, "out") if folder_build else DIST_DIR
+    print(f"[{description}] Building {exe_name}.exe, version {app_version()}...", flush=True)
+    cmd = [
+        sys.executable, "-m", "PyInstaller", "--noconfirm", "--log-level", "WARN",
+        "--onedir" if folder_build else "--onefile", "--noconsole",
+        "--name", exe_name, "--distpath", dist, "--workpath", work, "--specpath", work,
+        "--add-data", f"{_stage_assets(work)};assets",
+        "--icon", os.path.join(APP_DIR, icon_file),
+        "--version-file", _version_file(work),
+        "--collect-submodules", "commitmaster",
+        "--hidden-import", "pystray._win32",
+        "--hidden-import", "PIL.ImageTk",
+        "--hidden-import", "plyer.platforms.win.notification",
+        "--exclude-module", "server",
+        "--exclude-module", "admin_terminal",
+        "--exclude-module", "tests",
+        "--exclude-module", "flask",
+        os.path.join(APP_DIR, target_script),
+    ]
+    if subprocess.run(cmd, cwd=APP_DIR).returncode:
+        raise SystemExit(f"[ERROR] {exe_name}.exe could not be built. Close CommitMaster if it is running and retry.")
+    out = os.path.join(dist, exe_name, f"{exe_name}.exe") if folder_build else os.path.join(dist, f"{exe_name}.exe")
+    names = bundled_names(out)
+    if folder_build:
+        for base, _dirs, files in os.walk(os.path.dirname(out)):
+            names += [os.path.relpath(os.path.join(base, f), os.path.dirname(out)) for f in files]
+    try:
+        check_contents(names)
+    except SystemExit:
+        os.remove(out)                        # never leave a rejected program in dist
+        raise
+    print(f"[OK] {out}")
+    return out
+
+
+def make_zip(exe_path: str) -> str:
+    path = os.path.join(DIST_DIR, "CommitMaster.zip")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.write(exe_path, "CommitMaster.exe")
+        archive.write(os.path.join(APP_DIR, "LICENSE.txt"), "LICENSE.txt")
+        archive.writestr("README.txt", README_TXT.format(version=app_version()))
+    print(f"[OK] {path}")
+    return path
 
 
 if __name__ == "__main__":
-    try:
-        import PyInstaller
-    except ImportError:
-        print("PyInstaller not detected. Installing PyInstaller...")
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "pyinstaller"])
-    main()
+    make_zip(build_single("app.py", "CommitMaster-User"))

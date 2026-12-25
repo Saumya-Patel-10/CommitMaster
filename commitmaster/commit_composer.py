@@ -1,5 +1,4 @@
-"""Commit composer - a GitHub-Desktop-style Summary + Description editor shared by the
-User Dashboard, Admin Portal and Admin App.
+"""Commit composer - a GitHub-Desktop-style Summary + Description editor.
 
 Key guarantees
   • Only files that are currently *selected* (and still modified) are ever used - for AI
@@ -9,25 +8,29 @@ Key guarantees
 """
 import os
 import threading
+import time
 import tkinter as tk
 from tkinter import messagebox, simpledialog
 from typing import Dict, List, Optional, Tuple
 
-from commitmaster import ai_messages, commit_engine, file_inspector, git_ops, ui
+from commitmaster import ai_messages, commit_core, commit_engine, file_inspector, git_ops, ui
 from commitmaster import database as db
-from commitmaster.app_styles import COLORS, FONTS
+from commitmaster.app_styles import COLORS, FONTS, blend
+from commitmaster.change_list import Flag
+from commitmaster import ui_kit
 from commitmaster.config import load_config
 from commitmaster.operation_panel import OperationPanel
 
 COMMIT_BTN = "#3a56b0"
 COMMIT_BTN_HOVER = "#4a69cc"
 SUMMARY_LIMIT = 72
+PAGE_SIZE = 6                    # message boxes on screen at a time
 STATUS_COLORS = {"M": "#f0883e", "MM": "#f0883e", "A": "#3fb950", "AM": "#3fb950", "D": "#f85149",
                  "??": "#58a6ff", "R": "#bc8cff", "U": "#f85149"}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Shared selection state (lives on the host window: UserDashboard / AdminApp)
+# Shared selection state (lives on the host window, UserDashboard)
 # ══════════════════════════════════════════════════════════════════════════════
 
 def ensure_state(host) -> None:
@@ -67,9 +70,7 @@ def sync_selection(host, changes: List[Tuple[str, str]], sensitive_patterns: Lis
     for _, path in changes:
         if path not in host._gd_staged_vars:
             sensitive = any(s in path.lower() for s in sensitive_patterns)
-            var = tk.BooleanVar(value=not sensitive)
-            var.trace_add("write", lambda *_a, h=host: _selection_changed(h))
-            host._gd_staged_vars[path] = var
+            host._gd_staged_vars[path] = Flag(not sensitive, lambda h=host: _selection_changed(h))
     host._gd_changes = changes
 
 
@@ -89,12 +90,12 @@ def selected_paths(host) -> List[str]:
 
 
 def _selection_changed(host) -> None:
-    comp = getattr(host, "_gd_composer", None)
-    try:
-        if comp is not None and comp.winfo_exists():
-            comp.schedule_refresh()
-    except tk.TclError:
-        pass
+    for widget in (getattr(host, "_gd_composer", None), getattr(host, "_gd_file_list", None)):
+        try:
+            if widget is not None and widget.winfo_exists():
+                widget.schedule_refresh()
+        except tk.TclError:
+            pass
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -187,7 +188,7 @@ def _icon_button(parent, text, command, tip: str = "") -> tk.Button:
 
 class CommitComposer(tk.Frame):
     """
-    host     - window object holding the _gd_* state (UserDashboard / AdminApp)
+    host     - window object holding the _gd_* state (UserDashboard)
     on_done  - called (on the UI thread) after a successful commit so the page can rescan
     """
 
@@ -198,6 +199,8 @@ class CommitComposer(tk.Frame):
         self._fields: Dict[str, Tuple[PlaceholderEntry, PlaceholderText]] = {}
         self._refresh_job = None
         self._busy = False
+        self._page = 0
+        self._stop_model: Optional[threading.Event] = None
         self.panel = None
 
         # toolbar -----------------------------------------------------------
@@ -207,17 +210,14 @@ class CommitComposer(tk.Frame):
                  bg=COLORS["bg_card"]).pack(side="left", padx=(0, 8))
         seg = tk.Frame(bar, bg=COLORS["border"], padx=1, pady=1)
         seg.pack(side="left")
-        for text, value in (("📝  One commit per file", "individual"), ("📦  Single commit", "all")):
+        for text, value in (("One commit per file", "individual"), ("Single commit", "all")):
             tk.Radiobutton(seg, text=text, value=value, variable=host._gd_commit_mode_var, indicatoron=False,
                            font=FONTS["body_sm"], fg=COLORS["text_primary"], bg=COLORS["bg_input"],
-                           selectcolor=COLORS["accent"], activebackground=COLORS["bg_card_hover"],
+                           selectcolor=COLORS["accent_bg"], activebackground=COLORS["bg_card_hover"],
                            activeforeground=COLORS["text_primary"], relief="flat", bd=0, padx=12, pady=5,
                            cursor="hand2", command=self.render_body).pack(side="left")
 
-        self.gen_btn = tk.Button(bar, text="✨ Generate message", font=FONTS["label_bold"], fg="white",
-                                 bg=COLORS["accent"], activebackground=COLORS["accent_hover"],
-                                 activeforeground="white", relief="flat", bd=0, cursor="hand2", padx=14, pady=5,
-                                 command=self.generate)
+        self.gen_btn = ui_kit.button(bar, "✨ Generate message", self.generate, kind="secondary")
         self.gen_btn.pack(side="right")
         self.ai_status = tk.Label(bar, text="", font=FONTS["caption"], fg=COLORS["text_secondary"],
                                   bg=COLORS["bg_card"])
@@ -286,41 +286,39 @@ class CommitComposer(tk.Frame):
                      font=FONTS["body_sm"], fg=COLORS["text_muted"], bg=COLORS["bg_card"],
                      pady=18).pack(anchor="w")
         elif self._mode() == "individual":
-            max_show = getattr(self, "_max_display_count", 6)
-            display_sel = sel[:max_show]
-            tk.Label(self.body, text=f"{len(sel)} file{'s' if len(sel) != 1 else ''} selected - each gets its own "
+            pages = (len(sel) - 1) // PAGE_SIZE + 1
+            self._page = max(0, min(self._page, pages - 1))
+            first = self._page * PAGE_SIZE
+            tk.Label(self.body, text=f"{len(sel):,} file{'s' if len(sel) != 1 else ''} selected - each gets its own "
                                      "commit with its own Summary and Description.",
                      font=FONTS["caption"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack(anchor="w",
                                                                                                     pady=(0, 6))
-            for path in display_sel:
+            for path in sel[first:first + PAGE_SIZE]:
                 self._file_block(path)
-
-            if len(sel) > max_show:
-                rem_row = tk.Frame(self.body, bg=COLORS["bg_card"], pady=6)
-                rem_row.pack(fill="x")
-                tk.Label(rem_row, text=f"+ {len(sel) - max_show} more files selected.",
-                         font=FONTS["caption"], fg=COLORS["text_muted"], bg=COLORS["bg_card"]).pack(side="left", padx=(0, 10))
-
-                def _show_more():
-                    self._max_display_count = max_show + 10
-                    self.render_body(harvest=True)
-
-                def _show_all():
-                    self._max_display_count = len(sel)
-                    self.render_body(harvest=True)
-
-                tk.Button(rem_row, text="Show next 10 ▾", font=FONTS["caption"],
-                          fg=COLORS["accent"], bg=COLORS["bg_medium"], relief="flat", bd=0,
-                          cursor="hand2", padx=8, pady=3, command=_show_more).pack(side="left", padx=(0, 6))
-                tk.Button(rem_row, text=f"Show all ({len(sel)}) ▾", font=FONTS["caption"],
-                          fg=COLORS["text_primary"], bg=COLORS["bg_medium"], relief="flat", bd=0,
-                          cursor="hand2", padx=8, pady=3, command=_show_all).pack(side="left")
+            if pages > 1:
+                self._page_bar(first, pages, len(sel))
         else:
             tk.Label(self.body, text=f"All {len(sel)} selected file{'s' if len(sel) != 1 else ''} go into one commit.",
                      font=FONTS["caption"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack(anchor="w",
                                                                                                     pady=(0, 6))
             self._composer_box(self.body, "__all__", self.host._gd_unified, header=None, height=7)
         self._update_commit_button()
+
+    def _page_bar(self, first: int, pages: int, total: int) -> None:
+        def go(page: int) -> None:
+            self._harvest()
+            self._page = page
+            self.render_body(harvest=False)
+
+        row = tk.Frame(self.body, bg=COLORS["bg_card"], pady=4)
+        row.pack(fill="x")
+        for text, page in (("First", 0), ("Previous", self._page - 1), ("Next", self._page + 1), ("Last", pages - 1)):
+            b = ui_kit.button(row, text, lambda p=page: go(p), size="sm")
+            if page == self._page or not 0 <= page < pages:
+                b.config(state="disabled")
+            b.pack(side="left", padx=(0, 6))
+        tk.Label(row, text=f"Files {first + 1:,} to {min(first + PAGE_SIZE, total):,} of {total:,}",
+                 font=FONTS["caption"], fg=COLORS["text_secondary"], bg=COLORS["bg_card"]).pack(side="left", padx=6)
 
     def _file_block(self, path: str) -> None:
         block = tk.Frame(self.body, bg=COLORS["bg_card"], highlightthickness=1,
@@ -332,8 +330,9 @@ class CommitComposer(tk.Frame):
         hdr = tk.Frame(inner, bg=COLORS["bg_card"])
         hdr.pack(fill="x", pady=(0, 8))
         st = self._status_of(path)
-        tk.Label(hdr, text=f" {st if st != '??' else 'U'} ", font=FONTS["mono_sm"], fg="#0d1117",
-                 bg=STATUS_COLORS.get(st, "#8b949e")).pack(side="left")
+        st_col = STATUS_COLORS.get(st, COLORS["text_secondary"])
+        tk.Label(hdr, text=f" {st if st != '??' else 'N'} ", font=(FONTS["mono_sm"][0], FONTS["mono_sm"][1], "bold"),
+                 fg=st_col, bg=blend(st_col, COLORS["bg_card"], 0.16)).pack(side="left")
         tk.Label(hdr, text=path, font=FONTS["label_bold"], fg=COLORS["text_primary"],
                  bg=COLORS["bg_card"]).pack(side="left", padx=(8, 0))
         try:
@@ -341,8 +340,7 @@ class CommitComposer(tk.Frame):
         except Exception:
             n_iss = 0
         if n_iss:
-            tk.Label(hdr, text=f" 🛡 {n_iss} issue{'s' if n_iss != 1 else ''} ", font=FONTS["caption"],
-                     fg="white", bg="#9e6a03").pack(side="right")
+            ui_kit.pill(hdr, f"{n_iss} issue{'s' if n_iss != 1 else ''}", "warning").pack(side="right")
 
         self._composer_box(inner, path, self.host._gd_drafts.get(path, {}), header=path, height=6)
 
@@ -428,25 +426,16 @@ class CommitComposer(tk.Frame):
                        activebackground=COLORS["bg_card"], activeforeground=COLORS["text_primary"]
                        ).pack(side="left")
 
-        self.commit_btn = tk.Button(self.footer, font=FONTS["label_bold"], fg="white", bg=COMMIT_BTN,
-                                    activebackground=COMMIT_BTN_HOVER, activeforeground="white", relief="flat",
-                                    bd=0, cursor="hand2", pady=9, command=lambda: self.commit(push=False))
+        self.commit_btn = ui_kit.button(self.footer, "", lambda: self.commit(push=False), kind="primary", size="lg")
+        self.commit_btn.config(font=FONTS["label_bold"])
         self.commit_btn.pack(fill="x")
-        self.commit_btn.bind("<Enter>", lambda e: self.commit_btn.config(bg=COMMIT_BTN_HOVER))
-        self.commit_btn.bind("<Leave>", lambda e: self.commit_btn.config(bg=COMMIT_BTN))
 
         row = tk.Frame(self.footer, bg=COLORS["bg_card"])
         row.pack(fill="x", pady=(6, 0))
-        self.push_commit_btn = tk.Button(row, text="🚀 Commit & push to GitHub", font=FONTS["label_bold"],
-                                         fg=COLORS["text_primary"], bg=COLORS["bg_medium"],
-                                         activebackground=COLORS["bg_card_hover"],
-                                         activeforeground=COLORS["text_primary"], relief="flat", bd=0,
-                                         cursor="hand2", padx=14, pady=6, command=lambda: self.commit(push=True))
+        self.push_commit_btn = ui_kit.button(row, "Commit and push to GitHub", lambda: self.commit(push=True),
+                                             kind="secondary")
         self.push_commit_btn.pack(side="left", padx=(0, 8))
-        self.push_btn = tk.Button(row, text="⬆ Push existing commits", font=FONTS["label"],
-                                  fg=COLORS["text_secondary"], bg=COLORS["bg_card"],
-                                  activebackground=COLORS["bg_medium"], activeforeground=COLORS["text_primary"],
-                                  relief="flat", bd=0, cursor="hand2", padx=10, pady=6, command=self.push_only)
+        self.push_btn = ui_kit.button(row, "Push existing commits", self.push_only, kind="ghost")
         self.push_btn.pack(side="left")
         self.result_lbl = tk.Label(self.footer, text="", font=FONTS["label_bold"], bg=COLORS["bg_card"],
                                    anchor="w", justify="left", wraplength=760)
@@ -465,6 +454,7 @@ class CommitComposer(tk.Frame):
         state = "normal" if sel and not self._busy else "disabled"
         for b in (self.commit_btn, self.push_commit_btn):
             b.config(state=state)
+            ui_kit.refresh_button_state(b)
         if hasattr(self, "push_btn"):
             self.push_btn.config(state="disabled" if self._busy else "normal")
 
@@ -505,14 +495,25 @@ class CommitComposer(tk.Frame):
 
         self._harvest()
         self._busy = True
-        self.gen_btn.config(state="disabled")
+        self._update_commit_button()
+        stop = self._stop_model = threading.Event()
+
+        def stop_waiting():
+            stop.set()
+            self.gen_btn.config(state="disabled")
+        self.gen_btn.config(text="Finish without the model", command=stop_waiting)
         self.ai_status.config(text=f"⏳ Reading {len(files)} file diff{'s' if len(files) != 1 else ''}...",
                               fg=COLORS["info"])
         root = self.winfo_toplevel()
         repo = self.repo
+        last_shown = [0.0]
         is_full_selection = set(files) == set(sel)
 
         def progress(i, n, f):
+            now = time.monotonic()
+            if now - last_shown[0] < 0.1:               # one screen update per file would flood the window
+                return
+            last_shown[0] = now
             try:
                 root.after(0, lambda: self.winfo_exists() and self.ai_status.config(
                     text=f"⏳ Analysing {os.path.basename(f)} ({i + 1}/{n})...", fg=COLORS["info"]))
@@ -521,7 +522,7 @@ class CommitComposer(tk.Frame):
 
         def worker():
             try:
-                res = ai_messages.generate_file_comments(self.cfg, repo, files, progress=progress)
+                res = ai_messages.generate_file_comments(self.cfg, repo, files, progress=progress, stop_model=stop)
                 err = None
             except Exception as exc:                      # pragma: no cover - defensive
                 res, err = None, exc
@@ -539,7 +540,7 @@ class CommitComposer(tk.Frame):
                 return
         except tk.TclError:
             return
-        self.gen_btn.config(state="normal")
+        self.gen_btn.config(state="normal", text="✨ Generate message", command=self.generate)
         if err or not res:
             self.ai_status.config(text=f"❌ Could not generate: {err}", fg=COLORS["error"])
             self._update_commit_button()
@@ -563,7 +564,10 @@ class CommitComposer(tk.Frame):
                          files=len(files))
         except Exception:
             pass
-        self.ai_status.config(text=f"✔ Written for {len(files)} file{'s' if len(files) != 1 else ''} - "
+        by_model = res.get("model_files", 0)
+        how = (f" ({by_model:,} by the model, {len(files) - by_model:,} from the changes)"
+               if 0 < by_model < len(files) else "")
+        self.ai_status.config(text=f"✔ Written for {len(files):,} file{'s' if len(files) != 1 else ''}{how} - "
                                    "review and edit before committing", fg=COLORS["success"])
         self.render_body(harvest=False)
         if hasattr(self.host, "_on_composer_generated") and callable(self.host._on_composer_generated):
@@ -637,25 +641,22 @@ class CommitComposer(tk.Frame):
         else:
             missing = [] if host._gd_unified.get("summary", "").strip() else ["__all__"]
         if missing:
-            names = "the commit" if missing == ["__all__"] else "\n  • " + "\n  • ".join(missing[:8])
-            messagebox.showwarning("Summary required",
-                                   f"Please write a Summary for {names}\n\nTip: press “✨ Generate message”.",
-                                   parent=root)
-            entry = self._fields.get(missing[0], (None, None))[0]
-            if entry is not None:
-                entry.focus_set()
-            return
-
-        # Build the messages on the UI thread (cheap, reads widget state) ------
-        if mode == "individual":
-            pairs = [(p, ai_messages.compose_commit_message(host._gd_drafts[p]["summary"],
-                                                            host._gd_drafts[p].get("description", "")))
-                     for p in sel]
-            single_msg = None
-        else:
-            pairs = None
-            u = host._gd_unified
-            single_msg = ai_messages.compose_commit_message(u["summary"], u.get("description", ""))
+            what = ("This commit has no Summary yet." if mode != "individual" else
+                    f"{len(missing):,} of {len(sel):,} files have no Summary yet.")
+            if not messagebox.askyesno(
+                    "Summary missing",
+                    f"{what}\n\nWrite short ones from the changes and continue with the commit?\n\n"
+                    "Choose No to write or generate them yourself first.", parent=root):
+                if missing[0] in sel:
+                    self._page = sel.index(missing[0]) // PAGE_SIZE
+                    self.render_body(harvest=False)
+                entry = self._fields.get(missing[0], (None, None))[0]
+                if entry is not None:
+                    entry.focus_set()
+                return
+        # What will be committed is fixed here; typing after this point changes nothing.
+        drafts = {p: dict(host._gd_drafts.get(p, {})) for p in sel}
+        unified = dict(host._gd_unified)
 
         # Lock the buttons immediately so a second click cannot start a second run.
         self._busy = True
@@ -667,9 +668,33 @@ class CommitComposer(tk.Frame):
 
         def inspect_worker():
             try:
-                box["issues"] = file_inspector.inspect_files(repo, sel)
+                if missing:
+                    written = ai_messages.generate_file_comments(
+                        self.cfg, repo, missing if mode == "individual" else sel, use_model=False)
+                    for p in missing if mode == "individual" else ():
+                        drafts[p] = {"summary": written["file_comments"][p],
+                                     "description": written["file_descriptions"][p]}
+                    if mode != "individual":
+                        unified.update(summary=written["headline"], description=unified.get("description")
+                                       or written["description"])
             except Exception as exc:                          # noqa: BLE001
-                box["issues"], box["error"] = {}, exc
+                box["unwritten"], box["done"] = exc, True
+                return
+            try:
+                if mode == "individual":
+                    box["pairs"] = [(p, ai_messages.compose_commit_message(
+                        drafts[p]["summary"], drafts[p].get("description", ""))) for p in sel]
+                else:
+                    box["message"] = ai_messages.compose_commit_message(
+                        unified["summary"], unified.get("description", ""))
+                issues = box["issues"] = file_inspector.inspect_files(repo, sel)
+                # The commit itself refuses files by this second check, so everything it would refuse
+                # has to be in the warning. Otherwise the user could never approve those files.
+                for p in commit_core.working_tree_secrets(repo, sel):
+                    if not any(i.get("type") in ("secret_leak", "sensitive_file") for i in issues.get(p, [])):
+                        issues.setdefault(p, []).insert(0, file_inspector.possible_secret_issue(p))
+            except Exception as exc:                          # noqa: BLE001
+                box["error"] = exc
             box["done"] = True
 
         threading.Thread(target=inspect_worker, name="pre-commit-inspect", daemon=True).start()
@@ -683,7 +708,14 @@ class CommitComposer(tk.Frame):
             if not box.get("done"):
                 self.after(80, poll)
                 return
-            self._after_inspection(push, sel, pairs, single_msg, box.get("issues") or {}, box.get("error"))
+            if "unwritten" in box or not (box.get("pairs") or box.get("message")):
+                self._busy = False
+                self._update_commit_button()
+                self._say("The summaries could not be written, so nothing was committed: "
+                          f"{box.get('unwritten') or box.get('error')}", COLORS["error"])
+                return
+            self._after_inspection(push, sel, box.get("pairs"), box.get("message"), box.get("issues") or {},
+                                   box.get("error"))
 
         self.after(80, poll)
 
@@ -692,8 +724,18 @@ class CommitComposer(tk.Frame):
         user_id = host.user["id"]
         repo_name = commit_engine.repo_name(repo)
         if inspect_error:
-            log_msg = f"File inspection failed ({inspect_error}); continuing without it."
-            self._say("⚠ " + log_msg, COLORS["warning"])
+            # An incomplete check is disclosed and needs a yes; the secret scan that runs
+            # right before the commit still blocks secrets either way.
+            if not messagebox.askyesno(
+                    "File check incomplete",
+                    f"The pre-commit file check failed ({inspect_error}), so these files were not inspected "
+                    "for bugs or risky code.\n\nSecrets are still checked right before the commit.\n\n"
+                    "Commit anyway?", icon="warning", default="no", parent=root):
+                self._busy = False
+                self._update_commit_button()
+                self._say("ℹ Commit cancelled because the file check did not finish.", COLORS["warning"])
+                return
+            self._say(f"⚠ File check failed ({inspect_error}); you chose to continue.", COLORS["warning"])
         try:
             db.log_scan(user_id, repo, len(sel), file_inspector.summarize_issues(issues))
         except Exception:
@@ -703,6 +745,11 @@ class CommitComposer(tk.Frame):
             self._update_commit_button()
             self._say("ℹ Commit cancelled so you can fix the reported issues.", COLORS["warning"])
             return
+
+        # The user saw these secret warnings and chose to continue: only these paths may pass
+        # the staged-snapshot secret check in git_safety.
+        acknowledged = sorted(p for p, found in (issues or {}).items()
+                              if any(i.get("type") in ("secret_leak", "sensitive_file") for i in found))
 
         acc = db.get_repo_account(user_id, repo)
         account = self._resolve_push_account(repo, acc, user_id) if push else None
@@ -724,14 +771,14 @@ class CommitComposer(tk.Frame):
         def runner(op):
             commit_engine.ensure_author_identity(repo, identity_account, host_user)
             git_ops.run_commit_and_push(op, repo, files=sel, message=single_msg, pairs=pairs, push=push,
-                                        push_fn=push_fn)
+                                        push_fn=push_fn, acknowledged_secret_paths=acknowledged)
 
         def log_results(op):                       # runs on the worker thread; DB only, no widgets
             try:
                 if pairs is not None:
-                    for file_path, sha in zip(op.result_files, op.commit_shas):
-                        first = (message_for.get(file_path, "") or "").splitlines()[0:1]
-                        db.log_commit(user_id, repo, first[0] if first else file_path, 1, sha)
+                    db.log_commits(user_id, repo, [
+                        ((message_for.get(path) or path).splitlines()[0], 1, sha)
+                        for path, sha in zip(op.result_files, op.commit_shas)])
                 elif op.commit_state == "done":
                     db.log_commit(user_id, repo, (single_msg or "").splitlines()[0], len(sel),
                                   op.commit_shas[0] if op.commit_shas else "")
@@ -830,5 +877,29 @@ class CommitComposer(tk.Frame):
         except tk.TclError:
             return
         self._update_commit_button()
+        self._offer_next_step(op)
         if op.commit_state == "done":
             self.on_done()          # rescan so the file list reflects what was committed
+
+    def _offer_next_step(self, op: "git_ops.GitOperation") -> None:
+        """A run that stopped part-way should not leave the user stuck: offer what can still be done."""
+        root, wants_push = self.winfo_toplevel(), op.kind == "commit_push"
+        refused = [p for p in selected_paths(self.host) if p in op.problems]
+        listing = "\n".join(f"  • {p} ({op.problems[p]})" for p in refused[:10])
+        if len(refused) > 10:
+            listing += f"\n  • and {len(refused) - 10:,} more"
+        if op.partial and wants_push and op.push_state == "cancelled" and not op.cancel_event.is_set():
+            if messagebox.askyesno(
+                    "Push the finished commits?",
+                    f"{op.commit_summary}. These files were left out:\n{listing or op.error}\n\n"
+                    "Nothing was pushed yet. Push the commits that were made?", parent=root):
+                self.push_only()
+        elif op.commit_state == "failed" and refused and len(refused) < len(selected_paths(self.host)):
+            rest = len(selected_paths(self.host)) - len(refused)
+            if messagebox.askyesno(
+                    "Commit the other files?",
+                    f"Nothing was committed, because these files cannot be committed as they are:\n{listing}\n\n"
+                    f"Leave them out and commit the other {rest:,} file{'s' if rest != 1 else ''}?", parent=root):
+                for path in refused:
+                    self.host._gd_staged_vars[path].set(False)
+                self.commit(push=wants_push)

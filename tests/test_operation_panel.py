@@ -11,6 +11,7 @@ import tkinter as tk
 import unittest
 from unittest import mock
 
+from commitmaster import ui_kit
 from commitmaster import commit_composer, git_ops
 
 
@@ -48,7 +49,7 @@ class FakeHost:
 class TestComposerThroughPanel(unittest.TestCase):
     def setUp(self):
         try:
-            self.root = tk.Tk()
+            self.root = ui_kit.new_root()
         except tk.TclError:
             self.skipTest("no display available")
         self.root.withdraw()
@@ -61,6 +62,7 @@ class TestComposerThroughPanel(unittest.TestCase):
             mock.patch.object(commit_composer.db, "get_github_accounts", return_value=[]),
             mock.patch.object(commit_composer.db, "log_scan"),
             mock.patch.object(commit_composer.db, "log_commit"),
+            mock.patch.object(commit_composer.db, "log_commits"),
             mock.patch.object(commit_composer.db, "log_event"),
         ]
         self.mocks = [p.start() for p in patches]
@@ -163,6 +165,36 @@ class TestComposerThroughPanel(unittest.TestCase):
         self.assertTrue(second._busy)                           # cannot start a duplicate
         self.pump(lambda: second.panel.op.finished and not second._busy, timeout=60)
         self.assertEqual(git(repo, "rev-list", "--count", "HEAD"), "2")
+
+    def test_commit_and_push_non_ascii_with_single_github_account_on_local_remote(self):
+        bare = os.path.join(self.tmp, "remote.git")
+        subprocess.run(["git", "init", "--bare", bare], check=True, capture_output=True)
+        repo = os.path.join(self.tmp, "repo")
+        make_repo(repo)
+        git(repo, "remote", "add", "origin", bare)
+
+        fname = "café_notes.txt"
+        with open(os.path.join(repo, fname), "w", encoding="utf-8") as f:
+            f.write("espresso\n")
+
+        host = FakeHost(self.root, repo, [fname])
+        comp = commit_composer.CommitComposer(self.root, host, {}, on_done=lambda: None)
+        comp.pack()
+        with mock.patch.object(
+            commit_composer.db,
+            "get_github_accounts",
+            return_value=[{"id": 7, "github_username": "octo", "github_token": "ghp_tok"}],
+        ):
+            comp.commit(push=True)
+            self.pump(lambda: comp.panel is not None and comp.panel.op.finished, timeout=30)
+
+        self.assertEqual(comp.panel.op.commit_state, "done", comp.panel.op.error)
+        self.assertEqual(comp.panel.op.push_state, "success", comp.panel.op.error)
+        remote_head = subprocess.run(
+            ["git", "--git-dir", bare, "rev-parse", "refs/heads/main"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        self.assertEqual(remote_head, git(repo, "rev-parse", "HEAD"))
 
 
 if __name__ == "__main__":

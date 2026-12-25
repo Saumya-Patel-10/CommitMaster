@@ -36,7 +36,7 @@ class TestCustomizationAndGitHub(unittest.TestCase):
 
         # Reset to github_dark
         app_styles.apply_customization(theme="github_dark", accent="green", font_family="Segoe UI", font_scale="standard")
-        self.assertEqual(app_styles.COLORS["bg_dark"], "#161b22")
+        self.assertEqual(app_styles.COLORS["bg_dark"], app_styles.THEMES["github_dark"]["bg_dark"])
         self.assertEqual(app_styles.COLORS["accent"], "#3fb950")
 
     def test_token_masking(self):

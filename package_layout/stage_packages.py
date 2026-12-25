@@ -1,4 +1,4 @@
-"""Stage the three product trees. This does not sign an MSIX and does not publish the Store app."""
+"""Stage the single CommitMaster tree. This does not sign an MSIX and does not publish the Store app."""
 from __future__ import annotations
 
 import hashlib
@@ -13,19 +13,15 @@ EXCLUDED_DIRS = {
     ".agents", "package_layout",
 }
 USER_EXCLUDED_FILES = {
-    "admin_app.py", "demo_app.py", "server.py", "admin_portal.py", "admin_client.py",
-    "Launch_Admin_App.bat", "Launch_Admin_App.vbs", "generate_pdf_guide.py",
-    "migrate_to_server.py", "backup_server_db.py", "build_exe.py", "build_msix.py", "build_installer.py",
-}
-ADMIN_EXCLUDED_FILES = {
-    "demo_app.py", "server.py", "Launch_Admin_App.bat", "Launch_Admin_App.vbs",
-}
-DEMO_EXCLUDED_FILES = {
-    "admin_app.py", "server.py", "admin_portal.py", "admin_client.py",
-    "Launch_Admin_App.bat", "Launch_Admin_App.vbs",
+    "server.py", "admin_terminal.py", "migrate_to_server.py", "backup_server_db.py",
+    "build_exe.py", "build_msix.py", "server_attack_sim.py",
 }
 SECRET_SUFFIXES = (".pem", ".pfx", ".key")
-SECRET_NAMES = {".admin_initial_secret", ".admin_totp_secret", "server_commitmaster.db", "commitmaster.db"}
+SECRET_NAMES = {
+    ".admin_initial_secret", ".admin_totp_secret", ".admin_session", ".session_token",
+    ".commitmaster_accounts.json", "server_commitmaster.db", "commitmaster.db", "config.json",
+    "avatars",
+}
 
 
 def _copy_tree(destination: str, excluded_files: set) -> None:
@@ -61,8 +57,6 @@ def stage_all(output_root: str) -> dict:
         identities = json.load(handle)
     trees = {
         "user": (os.path.join(output_root, "CommitMaster-User"), USER_EXCLUDED_FILES),
-        "admin": (os.path.join(output_root, "CommitMaster-Admin"), ADMIN_EXCLUDED_FILES),
-        "demo": (os.path.join(output_root, "CommitMaster-Demo"), DEMO_EXCLUDED_FILES),
     }
     result = {}
     for product, (path, excluded) in trees.items():

@@ -249,6 +249,59 @@ COLORS: Dict[str, str] = {
     "chart_users":   "#f0883e",
 }
 
+# ── Derived tokens ────────────────────────────────────────────────────────────
+# Every screen shares the sign-in screen's vocabulary: a quiet page, flat cards
+# with a 1px border, one accent for the primary action and the current
+# selection, and status colours shown as tinted pills rather than solid slabs.
+
+def _hex_rgb(color: str):
+    c = (color or "#000000").lstrip("#")[:6]
+    if len(c) != 6:
+        c = "000000"
+    return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def blend(fg: str, bg: str, amount: float) -> str:
+    """Mix `amount` of fg into bg (0 → bg, 1 → fg)."""
+    (r1, g1, b1), (r2, g2, b2) = _hex_rgb(fg), _hex_rgb(bg)
+    a = max(0.0, min(1.0, amount))
+    return "#%02x%02x%02x" % (round(r2 + (r1 - r2) * a), round(g2 + (g1 - g2) * a), round(b2 + (b1 - b2) * a))
+
+
+def _luminance(color: str) -> float:
+    def ch(v):
+        v /= 255.0
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = _hex_rgb(color)
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+
+
+def readable_on(bg: str) -> str:
+    """Near-black or white, whichever reads better on bg."""
+    lum = _luminance(bg)
+    dark_contrast = (lum + 0.05) / (_luminance("#0b0d10") + 0.05)
+    light_contrast = 1.05 / (lum + 0.05)
+    return "#0b0d10" if dark_contrast >= light_contrast else "#ffffff"
+
+
+def _derive_tokens() -> None:
+    surface = COLORS["bg_card"]
+    COLORS["text_on_accent"] = readable_on(COLORS["accent"])
+    COLORS["accent_bg"] = blend(COLORS["accent"], COLORS["bg_sidebar"], 0.14)
+    COLORS["accent_border"] = blend(COLORS["accent"], surface, 0.45)
+    COLORS["border_strong"] = blend(COLORS["text_muted"], COLORS["border"], 0.35)
+    for tone in ("success", "warning", "error", "info", "admin"):
+        COLORS[f"{tone}_bg"] = blend(COLORS[tone], surface, 0.14)
+        COLORS[f"{tone}_border"] = blend(COLORS[tone], surface, 0.40)
+    COLORS["danger_bg"] = COLORS["error_bg"]
+    COLORS["code_bg"] = COLORS["bg_input"]
+
+
+_derive_tokens()
+
+# Spacing scale (px). Tight inside groups, generous between them.
+SPACE: Dict[str, int] = {"xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 24, "xxl": 32}
+
 # ── Avatar colours (cycling pool) ─────────────────────────────────────────────
 AVATAR_COLORS = [
     "#3fb950", "#58a6ff", "#f0883e", "#f85149",
@@ -257,6 +310,7 @@ AVATAR_COLORS = [
 
 # ── Base Font Definitions ──────────────────────────────────────────────────────
 BASE_FONT_SIZES = {
+    "display":    22,
     "heading_xl": 28,
     "heading_lg": 20,
     "heading_md": 16,
@@ -266,6 +320,7 @@ BASE_FONT_SIZES = {
     "body_sm":    11,
     "mono":       11,
     "mono_sm":    10,
+    "mono_bold":  11,
     "label":      11,
     "label_bold": 11,
     "caption":    10,
@@ -273,6 +328,7 @@ BASE_FONT_SIZES = {
 
 # Active FONTS dict
 FONTS: Dict[str, tuple] = {
+    "display":    ("Segoe UI", 22, "bold"),
     "heading_xl": ("Segoe UI", 28, "bold"),
     "heading_lg": ("Segoe UI", 20, "bold"),
     "heading_md": ("Segoe UI", 16, "bold"),
@@ -282,6 +338,7 @@ FONTS: Dict[str, tuple] = {
     "body_sm":    ("Segoe UI", 11),
     "mono":       ("Consolas", 11),
     "mono_sm":    ("Consolas", 10),
+    "mono_bold":  ("Consolas", 11, "bold"),
     "label":      ("Segoe UI", 11),
     "label_bold": ("Segoe UI", 11, "bold"),
     "caption":    ("Segoe UI", 10),
@@ -380,7 +437,7 @@ def apply_customization(
 
     for key, base_sz in BASE_FONT_SIZES.items():
         scaled_sz = max(8, int(round(base_sz * multiplier)))
-        is_bold = "bold" if "bold" in key or "heading" in key else None
+        is_bold = "bold" if "bold" in key or "heading" in key or key == "display" else None
         fam = mono_fam if "mono" in key else family
         if is_bold:
             FONTS[key] = (fam, scaled_sz, is_bold)
@@ -402,3 +459,5 @@ def apply_customization(
         SIZES["padding_lg"] = 24
         SIZES["padding_md"] = 16
         SIZES["padding_sm"] = 8
+
+    _derive_tokens()

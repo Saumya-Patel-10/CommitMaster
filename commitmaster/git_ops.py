@@ -53,7 +53,8 @@ CANCELLED = "cancelled"
 RUNNING = "running"
 
 _PROGRESS = re.compile(
-    r"(Enumerating objects|Counting objects|Compressing objects|Writing objects|Receiving objects|Resolving deltas)"
+    r"(Enumerating objects|Counting objects|Compressing objects|Writing objects|Receiving objects|Resolving deltas|"
+    r"Checking files|Creating commits)"
     r":\s+(\d+)%\s+\((\d+)/(\d+)\)")
 
 
@@ -89,6 +90,7 @@ class GitOperation:
         self.advice = ""
         self.final_state: Dict[str, Any] = {}
         self.result_files: List[str] = []     # files that were committed
+        self.problems: Dict[str, str] = {}    # {path: reason} for files that could not be committed
         self.partial = False                  # batch commit: some commits made, some failed
         self._branch = ""
         self._head_before = ""
@@ -398,12 +400,10 @@ def repository_state(repo: str) -> Dict[str, Any]:
 
 
 def _changed_paths(repo: str, files: Sequence[str]) -> List[str]:
-    out = git_safety._run(["git", "-C", repo, "-c", "core.quotepath=false", "status", "--porcelain", "--"] + list(files), timeout=30)
-    changed = []
-    for line in out.stdout.splitlines():
-        if len(line) > 3:
-            changed.append(line[3:].strip().strip('"').split(" -> ")[-1])
-    return changed
+    """The selected files that still have changes. Asks git once, whatever the list length."""
+    from commitmaster import commit_engine
+    pending = {path for _status, path in commit_engine.uncommitted_changes(repo, force=True, track_logs=True)}
+    return [f for f in files if f.replace("\\", "/") in pending]
 
 
 def run_commit_and_push(
@@ -416,6 +416,7 @@ def run_commit_and_push(
     push: bool = False,
     push_fn: Optional[Callable[..., PushResult]] = None,
     acknowledge_uncertain: bool = False,
+    acknowledged_secret_paths: Sequence[str] = (),
 ) -> None:
     """Runner for ``start_operation``. ``push_fn(cancel=, on_stage=, on_line=)`` performs the push."""
     from commitmaster import commit_engine
@@ -455,7 +456,8 @@ def run_commit_and_push(
     try:
         if pairs is not None:
             results = commit_engine.stage_and_commit_individual(
-                repo, list(pairs), confirmed=True, cancel=op.cancel_event, on_stage=op.set_stage, on_line=op.on_line)
+                repo, list(pairs), confirmed=True, cancel=op.cancel_event, on_stage=op.set_stage, on_line=op.on_line,
+                acknowledged_secret_paths=acknowledged_secret_paths)
             for item in results:
                 op.commit_shas.append(item["hash"])
             op.commit_summary = f"{len(results)} commit{'s' if len(results) != 1 else ''} created"
@@ -463,7 +465,8 @@ def run_commit_and_push(
         else:
             line = commit_engine.stage_and_commit(
                 repo, list(files), message or "", confirmed=True,
-                cancel=op.cancel_event, on_stage=op.set_stage, on_line=op.on_line)
+                cancel=op.cancel_event, on_stage=op.set_stage, on_line=op.on_line,
+                acknowledged_secret_paths=acknowledged_secret_paths)
             op.commit_summary = line
             op.commit_shas.append(line.split()[0] if line else "")
             op.result_files = list(files)
@@ -472,6 +475,7 @@ def run_commit_and_push(
         op.error = "Cancelled before the commit finished."
         op.commit_state = _commit_state_after_abort(repo, op)
     except GitError as exc:
+        op.problems = dict(getattr(exc, "problems", {}))
         partial = getattr(exc, "results", [])
         if partial:
             op.commit_state = "done"

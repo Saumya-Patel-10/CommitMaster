@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from commitmaster import database as db
 from commitmaster import paths
+from commitmaster import ui_kit
 from commitmaster.app_styles import COLORS, FONTS
 from commitmaster.logger import get
 
@@ -171,6 +172,21 @@ def save_account(*args, **kwargs) -> None:
     uid = user_dict.get("id") or user_dict.get("user_id") or kwargs.get("user_id", 0)
     tok = tok or user_dict.get("token") or kwargs.get("token", "")
 
+    # Administrator accounts are never written to this device: no quick sign-in
+    # entry (which would show their name and email on the sign-in screen) and no
+    # session token that could reopen them without a password.
+    if _account_is_privileged({"id": uid, "role": user_dict.get("role", kwargs.get("role", ""))}):
+        kept = [a for a in accounts if not (uid and a.get("id") == uid)]
+        if len(kept) != len(accounts) or data.get("active_user_id") == uid:
+            data["accounts"] = kept
+            if data.get("active_user_id") == uid:
+                data["active_user_id"] = None
+            _write_data(data)
+        if tok:
+            db.set_active_session_token(tok)
+        log.info("Not saving administrator account id=%s on this device.", str(uid))
+        return
+
     avatar_img = user_dict.get("avatar_image", kwargs.get("avatar_image", ""))
     if not avatar_img and uid:
         try:
@@ -216,16 +232,17 @@ def save_account(*args, **kwargs) -> None:
                 json.dump({"token": tok}, f)
         except Exception:
             pass
-        from commitmaster import edition
-        if edition.is_admin_edition():
-            try:
-                admin_tok = paths.get_admin_token_path()
-                with open(admin_tok, "w", encoding="utf-8") as f:
-                    json.dump({"token": tok}, f)
-            except Exception:
-                pass
         db.set_active_session_token(tok)
     log.info("Saved account %s (id=%s) as active.", acc_entry.get("username"), str(uid))
+
+
+def rename_saved_account(user_id: int, username: str) -> None:
+    """Show a changed username in the quick sign-in list too."""
+    data = _read_data()
+    for account in data.get("accounts", []):
+        if account.get("id") == user_id:
+            account["username"] = username
+            _write_data(data)
 
 
 def remove_saved_account(user_id_or_username: Any) -> None:
@@ -283,9 +300,8 @@ def switch_account(user_id_or_username: Any) -> Optional[Dict[str, Any]]:
     if not target:
         return None
 
-    from commitmaster import product
-    if not product.is_admin() and _account_is_privileged(target):
-        # Administrator accounts always type their password in this product.
+    if _account_is_privileged(target):
+        # Administrator accounts always sign in with their password.
         return None
 
     uid = target["id"]
@@ -328,26 +344,23 @@ def _account_is_privileged(acc: Dict[str, Any]) -> bool:
         return False
 
 
+def is_privileged(user: Dict[str, Any]) -> bool:
+    """True for an administrator of a cloud server, by its own record or the local copy."""
+    return _account_is_privileged(user or {})
+
+
 def is_privileged_account(user_id: Optional[int]) -> bool:
-    """True when the local database marks this account as an administrator."""
-    if not user_id:
-        return False
-    return _account_is_privileged({"id": user_id})
+    return bool(user_id) and _account_is_privileged({"id": user_id})
 
 
 def forget_privileged_sessions() -> int:
-    """Strip saved administrator sessions from this product's data folder.
+    """Remove every saved administrator session and quick sign-in entry.
 
-    The user and demo products never sign anybody in as an administrator without a
-    password. Older builds shared one data folder with the admin console, so an
-    admin session token could be left behind here and resumed on the next launch.
-    This removes the stray admin token file, the tokens of admin-role quick sign-in
-    entries, and their local session rows. The entries themselves stay, so the
-    person can still sign in by typing the password. Returns how many were cleared.
+    Administrators always sign in with a password, and their name and email are
+    never listed on the sign-in screen. This removes the legacy admin token file,
+    administrator quick sign-in entries and their local session rows. Returns how
+    many items were removed.
     """
-    from commitmaster import product
-    if product.is_admin():
-        return 0
     cleared = 0
     try:
         admin_tok = paths.get_admin_token_path()
@@ -360,16 +373,15 @@ def forget_privileged_sessions() -> int:
     data = _read_data()
     changed = False
     privileged_ids = []
+    kept = []
     for acc in data.get("accounts", []):
         if _account_is_privileged(acc):
             privileged_ids.append(acc.get("id"))
-            if acc.get("token"):
-                acc["token"] = ""
-                changed = True
-                cleared += 1
-            if acc.get("is_default"):
-                acc["is_default"] = False
-                changed = True
+            changed = True
+            cleared += 1
+        else:
+            kept.append(acc)
+    data["accounts"] = kept
     if privileged_ids and data.get("active_user_id") in privileged_ids:
         data["active_user_id"] = None
         changed = True
@@ -395,8 +407,7 @@ def forget_privileged_sessions() -> int:
     except Exception:
         pass
     if cleared:
-        log.info("Removed %d saved administrator session(s) from the %s data folder.",
-                 cleared, product.current())
+        log.info("Removed %d saved administrator session item(s) from this device.", cleared)
     return cleared
 
 
@@ -474,7 +485,7 @@ class AccountSwitcherDialog:
         container.pack(fill="both", expand=True, pady=(0, 14))
 
         canvas = tk.Canvas(container, bg=COLORS["bg_darkest"], highlightthickness=0)
-        scrollbar = tk.Scrollbar(container, orient="vertical", command=canvas.yview)
+        scrollbar = ui_kit.scrollbar(container, "vertical", canvas.yview)
         scrollable_frame = tk.Frame(canvas, bg=COLORS["bg_darkest"])
 
         scrollable_frame.bind(
@@ -599,12 +610,6 @@ class AccountSwitcherDialog:
                 fg=COLORS["accent"], bg=card["bg"]
             ).pack(side="left", padx=(8, 0))
 
-        if db.is_admin_username(acc.get("username")):
-            tk.Label(
-                name_row, text="ADMIN", font=("Segoe UI", 8, "bold"),
-                fg="#f0883e", bg=card["bg"]
-            ).pack(side="left", padx=(6, 0))
-
         if acc.get("is_verified"):
             tk.Label(
                 name_row, text="✔ Verified", font=("Segoe UI", 8),
@@ -625,8 +630,8 @@ class AccountSwitcherDialog:
         if not is_active:
             switch_btn = tk.Button(
                 action_box, text="Switch", font=FONTS["body_sm"],
-                bg=COLORS["accent"], fg="#ffffff",
-                activebackground=COLORS["accent_hover"], activeforeground="#ffffff",
+                bg=COLORS["accent"], fg=COLORS["text_on_accent"],
+                activebackground=COLORS["accent_hover"], activeforeground=COLORS["text_on_accent"],
                 relief="flat", bd=0, cursor="hand2", padx=10, pady=4,
                 command=lambda a=acc: self._do_switch(a)
             )

@@ -14,7 +14,7 @@ RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
 COPY --chown=appuser:appuser server.py .
 # server.py imports these at runtime (admin login / password change use the authenticator,
 # stored secrets use AES-256-GCM). The desktop GUI modules are not needed in the image.
-COPY --chown=appuser:appuser commitmaster/__init__.py commitmaster/totp.py commitmaster/secret_box.py ./commitmaster/
+COPY --chown=appuser:appuser commitmaster/__init__.py commitmaster/totp.py commitmaster/secret_box.py commitmaster/sync_protocol.py commitmaster/migrations.py ./commitmaster/
 
 # Keep the SQLite database (and its key files) on a mounted volume, not the container layer.
 ENV SERVER_DB_PATH=/data/server_commitmaster.db

@@ -43,13 +43,13 @@ def send_google_otp(email: str, purpose: str = "verify_account") -> Tuple[bool, 
     clean_email = email.strip().lower()
     code = generate_otp()
     db.save_verification_otp(clean_email, code, purpose=purpose, expiry_minutes=10)
-    log.info("Generated OTP for %s [purpose=%s]", clean_email, purpose)
+    log.info("Generated a verification code [purpose=%s]", purpose)
 
     # 1. Attempt sending via SMTP if configured
     smtp_host = db.get_system_setting("smtp_host") or os.getenv("SMTP_HOST", "")
     smtp_port = int(db.get_system_setting("smtp_port") or os.getenv("SMTP_PORT", "587"))
     smtp_user = db.get_system_setting("smtp_user") or os.getenv("SMTP_USER", "")
-    smtp_pass = db.get_system_setting("smtp_pass") or os.getenv("SMTP_PASS", "")
+    smtp_pass = db._decrypt_token(db.get_system_setting("smtp_pass")) or os.getenv("SMTP_PASS", "")
 
     sent_via_email = False
     if smtp_host and smtp_user and smtp_pass:
@@ -255,8 +255,8 @@ class GoogleOtpDialog:
 
         verify_btn = tk.Button(
             btn_row, text="✔ Verify Code", font=FONTS["heading_sm"],
-            bg=COLORS["accent"], fg="#ffffff",
-            activebackground=COLORS["accent_hover"], activeforeground="#ffffff",
+            bg=COLORS["accent"], fg=COLORS["text_on_accent"],
+            activebackground=COLORS["accent_hover"], activeforeground=COLORS["text_on_accent"],
             relief="flat", bd=0, cursor="hand2", padx=20, pady=8,
             command=self._submit
         )

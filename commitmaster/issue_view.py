@@ -3,12 +3,17 @@ import os
 import tkinter as tk
 from typing import Any, Dict, List, Optional
 
+from commitmaster.app_styles import COLORS, FONTS
+from commitmaster import ui_kit
+
 SEVERITY_STYLE = {
     "error":    ("ERROR",    "#f85149"),
     "security": ("SECURITY", "#f0883e"),
     "warning":  ("WARNING",  "#d29922"),
 }
 
+
+_SEV_TONE = {"error": "error", "security": "error", "warning": "warning"}
 
 CATEGORY_STYLE = {
     "VIRUS / MALWARE THREAT": ("🦠 VIRUS / MALWARE THREAT", "#ffffff", "#b91c1c"),
@@ -121,17 +126,16 @@ def build_issue_card(parent: tk.Widget, issue: Dict[str, Any], pal: Optional[Dic
     # Category badge if available
     cat = issue.get("category")
     if cat and cat in CATEGORY_STYLE:
-        c_label, c_fg, c_bg = CATEGORY_STYLE[cat]
-        tk.Label(hdr, text=f" {c_label} ", fg=c_fg, bg=c_bg,
-                 font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 6))
+        c_label = CATEGORY_STYLE[cat][0]
+        ui_kit.pill(hdr, c_label, "error" if "QUALITY" not in cat else "warning").pack(side="left", padx=(0, 6))
 
-    tk.Label(hdr, text=f" {sev_label} ", fg="#ffffff", bg=sev_color,
-             font=("Segoe UI", 8, "bold")).pack(side="left")
-    tk.Label(hdr, text=issue.get("title") or issue.get("message", ""), fg=pal["text"], bg=pal["bg2"],
-             font=("Segoe UI", 10, "bold")).pack(side="left", padx=(8, 0))
+    ui_kit.pill(hdr, sev_label, _SEV_TONE.get(issue.get("severity", "warning"), "warning")).pack(side="left")
+    title_lbl = tk.Label(hdr, text=issue.get("title") or issue.get("message", ""), fg=pal["text"], bg=pal["bg2"],
+                         font=FONTS["label_bold"], anchor="w", justify="left")
+    title_lbl.pack(side="left", padx=(8, 0), fill="x", expand=True)
     if issue.get("reference"):
         tk.Label(hdr, text=issue["reference"], fg=pal["muted"], bg=pal["bg2"],
-                 font=("Segoe UI", 8, "bold")).pack(side="right")
+                 font=FONTS["caption"]).pack(side="right")
 
     loc = f"{issue.get('file', '')}:{line_no}" if show_file else f"Line {line_no}"
     tk.Label(inner, text=f"📍 {loc}", fg=pal["text2"], bg=pal["bg2"], font=("Consolas", 9),
@@ -145,13 +149,13 @@ def build_issue_card(parent: tk.Widget, issue: Dict[str, Any], pal: Optional[Dic
         num_w = max(len(str(c["line"])) for c in ctx)
         for c in ctx:
             hit = c["hit"]
-            bg = "#4a1d1d" if hit else pal["code_bg"]
-            fg = "#ffb4ac" if hit else pal["text2"]
+            bg = COLORS["error_bg"] if hit else pal["code_bg"]
+            fg = COLORS["text_primary"] if hit else pal["text2"]
             row = tk.Frame(code, bg=bg)
             row.pack(fill="x")
             tk.Label(row, text=("▶" if hit else " "), fg=sev_color, bg=bg,
                      font=("Consolas", 9, "bold"), width=2).pack(side="left")
-            tk.Label(row, text=str(c["line"]).rjust(num_w), fg=pal["muted"] if not hit else "#ff7b72",
+            tk.Label(row, text=str(c["line"]).rjust(num_w), fg=pal["muted"] if not hit else COLORS["error"],
                      bg=bg, font=("Consolas", 9)).pack(side="left", padx=(0, 8))
             tk.Label(row, text=c["text"] if c["text"].strip() else " ", fg=fg, bg=bg,
                      font=("Consolas", 9), anchor="w", justify="left").pack(side="left", fill="x", expand=True)
@@ -159,44 +163,43 @@ def build_issue_card(parent: tk.Widget, issue: Dict[str, Any], pal: Optional[Dic
         code = tk.Frame(inner, bg=pal["code_bg"], padx=8, pady=4,
                         highlightthickness=1, highlightbackground=pal["border"])
         code.pack(fill="x", pady=(0, 8))
-        tk.Label(code, text=issue["snippet"], fg="#ffb4ac", bg=pal["code_bg"], font=("Consolas", 9),
+        tk.Label(code, text=issue["snippet"], fg=COLORS["text_primary"], bg=pal["code_bg"], font=("Consolas", 9),
                   anchor="w", justify="left").pack(fill="x")
 
     # Explanation / Threat Analysis -----------------------------------------
     if issue.get("explanation"):
-        tk.Label(inner, text="🔍 Threat Analysis & Impact", fg=pal["text"], bg=pal["bg2"],
-                 font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x")
+        tk.Label(inner, text="Why it matters", fg=pal["text"], bg=pal["bg2"],
+                 font=FONTS["label_bold"], anchor="w").pack(fill="x")
         tk.Label(inner, text=issue["explanation"], fg=pal["text2"], bg=pal["bg2"], font=("Segoe UI", 9),
                  wraplength=wrap, justify="left", anchor="w").pack(fill="x", pady=(1, 8))
 
     # Fix / Remediation -----------------------------------------------------
     if issue.get("fix"):
-        fix_box = tk.Frame(inner, bg="#12261a", highlightthickness=1, highlightbackground="#238636")
+        fix_box = tk.Frame(inner, bg=COLORS["success_bg"], highlightthickness=1, highlightbackground=COLORS["success_border"])
         fix_box.pack(fill="x")
-        fb = tk.Frame(fix_box, bg="#12261a", padx=10, pady=8)
+        fb = tk.Frame(fix_box, bg=COLORS["success_bg"], padx=10, pady=8)
         fb.pack(fill="x")
-        tk.Label(fb, text="💡 Step-by-Step Remediation", fg="#56d364", bg="#12261a",
-                 font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x")
-        tk.Label(fb, text=issue["fix"], fg="#c9d1d9", bg="#12261a",
+        tk.Label(fb, text="How to fix", fg=COLORS["success"], bg=COLORS["success_bg"],
+                 font=FONTS["label_bold"], anchor="w").pack(fill="x")
+        tk.Label(fb, text=issue["fix"], fg=COLORS["text_primary"], bg=COLORS["success_bg"],
                  font=("Consolas", 9) if "\n" in issue["fix"] and "    " in issue["fix"] else ("Segoe UI", 9),
                  wraplength=wrap - 20, justify="left", anchor="w").pack(fill="x", pady=(2, 0))
 
     # Project Hardening Suggestions ----------------------------------------
     if issue.get("hardening"):
-        h_box = tk.Frame(inner, bg="#0e1f38", highlightthickness=1, highlightbackground="#1d4ed8")
+        h_box = tk.Frame(inner, bg=COLORS["info_bg"], highlightthickness=1, highlightbackground=COLORS["info_border"])
         h_box.pack(fill="x", pady=(8, 0))
-        hb = tk.Frame(h_box, bg="#0e1f38", padx=10, pady=8)
+        hb = tk.Frame(h_box, bg=COLORS["info_bg"], padx=10, pady=8)
         hb.pack(fill="x")
-        tk.Label(hb, text="🛡️ Project Hardening Suggestion (Make Project Stronger)", fg="#60a5fa", bg="#0e1f38",
-                 font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x")
-        tk.Label(hb, text=issue["hardening"], fg="#e2e8f0", bg="#0e1f38", font=("Segoe UI", 9),
+        tk.Label(hb, text="Harden the project", fg=COLORS["info"], bg=COLORS["info_bg"],
+                 font=FONTS["label_bold"], anchor="w").pack(fill="x")
+        tk.Label(hb, text=issue["hardening"], fg=COLORS["text_primary"], bg=COLORS["info_bg"], font=("Segoe UI", 9),
                  wraplength=wrap - 20, justify="left", anchor="w").pack(fill="x", pady=(2, 0))
 
     # Actions ---------------------------------------------------------------
     actions = tk.Frame(inner, bg=pal["bg2"])
     actions.pack(fill="x", pady=(8, 0))
-    copy_btn = tk.Button(actions, text="📋 Copy details", font=("Segoe UI", 8), fg=pal["text"], bg=pal["border"],
-                         relief="flat", bd=0, padx=8, pady=2, cursor="hand2")
+    copy_btn = ui_kit.button(actions, "Copy details", kind="secondary", size="sm")
     copy_btn.config(command=lambda: _copy_to_clipboard(copy_btn, issue_to_text(issue), copy_btn))
     copy_btn.pack(side="left")
     if repo_path and issue.get("file"):
@@ -207,8 +210,7 @@ def build_issue_card(parent: tk.Widget, issue: Dict[str, Any], pal: Optional[Dic
                     os.startfile(full)  # type: ignore[attr-defined]
                 except Exception:
                     pass
-            tk.Button(actions, text="📂 Open file", font=("Segoe UI", 8), fg=pal["text"], bg=pal["border"],
-                      relief="flat", bd=0, padx=8, pady=2, cursor="hand2", command=_open).pack(side="left", padx=(6, 0))
+            ui_kit.button(actions, "Open file", _open, kind="secondary", size="sm").pack(side="left", padx=(6, 0))
     tk.Label(actions, text="Intentional? add  # nosec  to the line to silence it.", fg=pal["muted"],
              bg=pal["bg2"], font=("Segoe UI", 8)).pack(side="right")
     return card
@@ -218,6 +220,36 @@ def build_issue_list(parent: tk.Widget, issues: List[Dict[str, Any]], pal: Optio
                      repo_path: Optional[str] = None, show_file: bool = True, wrap: int = 640) -> None:
     for issue in issues:
         build_issue_card(parent, issue, pal, repo_path, show_file, wrap).pack(fill="x", pady=(0, 8))
+
+
+MAX_DETAILED_FILES = 40
+
+
+def split_for_display(issues_by_file: Dict[str, List[Dict[str, Any]]]):
+    """(files shown as full cards, files listed by name): security findings first, nothing left out."""
+    def rank(item) -> int:
+        return min(({"security": 0, "error": 1}.get(i.get("severity"), 2) for i in item[1]), default=2)
+    ordered = sorted(issues_by_file.items(), key=rank)
+    return ordered[:MAX_DETAILED_FILES], ordered[MAX_DETAILED_FILES:]
+
+
+def build_remaining_list(parent: tk.Widget, listed, pal: Dict[str, str]) -> tk.Frame:
+    """Every further file with its findings, one per line, in a scrolling box."""
+    wrap = tk.Frame(parent, bg=pal["bg"])
+    tk.Label(wrap, text=f"{len(listed):,} more files with findings", font=FONTS["label_bold"], fg=pal["text"],
+             bg=pal["bg"]).pack(anchor="w", pady=(0, 4))
+    box = tk.Frame(wrap, bg=pal["bg"])
+    box.pack(fill="x")
+    text = tk.Text(box, height=min(12, len(listed)), wrap="none", font=FONTS["mono_sm"], bg=pal["code_bg"],
+                   fg=pal["text"], relief="flat", padx=8, pady=6)
+    bar = ui_kit.scrollbar(box, "vertical", text.yview)
+    text.configure(yscrollcommand=bar.set)
+    bar.pack(side="right", fill="y")
+    text.pack(side="left", fill="x", expand=True)
+    text.insert("1.0", "\n".join(f"{path}: " + "; ".join(sorted({i.get("title") or i.get("type") or "finding"
+                                                                 for i in issues})) for path, issues in listed))
+    text.config(state="disabled")
+    return wrap
 
 
 def build_issues_panel(parent: tk.Widget, issues_by_file: Dict[str, List[Dict[str, Any]]],
@@ -233,7 +265,10 @@ def build_issues_panel(parent: tk.Widget, issues_by_file: Dict[str, List[Dict[st
     s = summarize_issues(issues_by_file)
     wrap = tk.Frame(parent, bg=pal["bg"])
 
-    bar = tk.Frame(wrap, bg="#3d2f00", padx=12, pady=8, highlightthickness=1, highlightbackground="#d29922")
+    tone = "error" if (s.get("errors") or s.get("security") or s.get("security_breaches")
+                       or s.get("virus_threats") or s.get("exploit_vectors")) else "warning"
+    bar = tk.Frame(wrap, bg=COLORS[f"{tone}_bg"], padx=12, pady=8, highlightthickness=1,
+                   highlightbackground=COLORS[f"{tone}_border"])
     bar.pack(fill="x")
     parts = []
     if s.get("virus_threats"):
@@ -248,9 +283,11 @@ def build_issues_panel(parent: tk.Widget, issues_by_file: Dict[str, List[Dict[st
         parts.append(f"❌ {s['errors']} error{'s' if s['errors'] != 1 else ''}")
     if s.get("warnings"):
         parts.append(f"⚠ {s['warnings']} warning{'s' if s['warnings'] != 1 else ''}")
-    tk.Label(bar, text=f"Pre-commit scan: {'  ·  '.join(parts)}  in {len(issues_by_file)} file"
-                       f"{'s' if len(issues_by_file) != 1 else ''}",
-             font=("Segoe UI", 10, "bold"), fg="#f0a62e", bg="#3d2f00").pack(side="left")
+    summary_lbl = tk.Label(bar, text=f"Pre-commit scan: {'  ·  '.join(parts)}  in {len(issues_by_file)} file"
+                                     f"{'s' if len(issues_by_file) != 1 else ''}",
+                           font=FONTS["label_bold"], fg=COLORS[tone], bg=COLORS[f"{tone}_bg"],
+                           anchor="w", justify="left")
+
 
     details = tk.Frame(wrap, bg=pal["bg"])
     state = {"open": False}
@@ -261,20 +298,15 @@ def build_issues_panel(parent: tk.Widget, issues_by_file: Dict[str, List[Dict[st
         report_text = format_issue_report(issues_by_file, repo_name=repo_name)
         _copy_to_clipboard(btn_widget, report_text, btn_widget)
 
-    toggle = tk.Button(bar, text="Show details ▾", font=("Segoe UI", 9, "bold"), fg="#ffffff", bg="#9e6a03",
-                       relief="flat", bd=0, cursor="hand2", padx=10, pady=2)
+    toggle = ui_kit.button(bar, "Show details ▾", kind="secondary", size="sm")
 
-    copy_btn = tk.Button(bar, text="📋 Copy Vulnerability Log", font=("Segoe UI", 9, "bold"), fg="#ffffff",
-                         bg="#8a3b14", activebackground="#a84718", activeforeground="#ffffff",
-                         relief="flat", bd=0, cursor="hand2", padx=10, pady=2,
-                         command=lambda: _copy_vulnerability_log(copy_btn))
+    copy_btn = ui_kit.button(bar, "Copy log", lambda: _copy_vulnerability_log(copy_btn),
+                             kind="secondary", size="sm")
     copy_btn.pack(side="right", padx=(0, 8))
 
-    md_btn = tk.Button(bar, text="⬇ Download Markdown", font=("Segoe UI", 9, "bold"), fg="#ffffff",
-                       bg="#1f6feb", activebackground="#388bfd", activeforeground="#ffffff",
-                       relief="flat", bd=0, cursor="hand2", padx=10, pady=2,
-                       command=lambda: save_markdown_report(
-                           bar, issues_by_file, os.path.basename(repo_path) if repo_path else "", md_btn))
+    md_btn = ui_kit.button(bar, "⬇ Download Markdown", lambda: save_markdown_report(
+                               bar, issues_by_file, os.path.basename(repo_path) if repo_path else "", md_btn),
+                           kind="secondary", size="sm")
     md_btn.pack(side="right", padx=(0, 8))
 
     def _toggle():
@@ -285,27 +317,31 @@ def build_issues_panel(parent: tk.Widget, issues_by_file: Dict[str, List[Dict[st
             if not details.winfo_children():
                 det_top = tk.Frame(details, bg=pal["bg"])
                 det_top.pack(fill="x", pady=(6, 2))
-                tk.Label(det_top, text="Flagged Pre-Commit Issues & Security Findings",
-                         font=("Segoe UI", 10, "bold"), fg=pal["text"], bg=pal["bg"]).pack(side="left")
-                det_copy = tk.Button(det_top, text="📋 Copy Entire Vulnerability Log", font=("Segoe UI", 8, "bold"),
-                                     fg="#ffffff", bg="#8a3b14", relief="flat", bd=0, cursor="hand2", padx=8, pady=2,
-                                     command=lambda: _copy_vulnerability_log(det_copy))
+                tk.Label(det_top, text="Findings",
+                         font=FONTS["heading_sm"], fg=pal["text"], bg=pal["bg"]).pack(side="left")
+                det_copy = ui_kit.button(det_top, "Copy log", lambda: _copy_vulnerability_log(det_copy),
+                                         kind="secondary", size="sm")
                 det_copy.pack(side="right")
-                det_md = tk.Button(det_top, text="⬇ Download Markdown", font=("Segoe UI", 8, "bold"),
-                                   fg="#ffffff", bg="#1f6feb", relief="flat", bd=0, cursor="hand2", padx=8, pady=2,
-                                   command=lambda: save_markdown_report(
-                                       det_top, issues_by_file,
-                                       os.path.basename(repo_path) if repo_path else "", det_md))
+                det_md = ui_kit.button(det_top, "⬇ Download Markdown", lambda: save_markdown_report(
+                                           det_top, issues_by_file,
+                                           os.path.basename(repo_path) if repo_path else "", det_md),
+                                       kind="secondary", size="sm")
                 det_md.pack(side="right", padx=(0, 6))
 
-                for path, issues in issues_by_file.items():
-                    tk.Label(details, text=f"📄 {path}", fg=pal["text"], bg=pal["bg"],
-                             font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(8, 4))
+                shown, listed = split_for_display(issues_by_file)
+                for path, issues in shown:
+                    tk.Label(details, text=path, fg=pal["text"], bg=pal["bg"],
+                             font=FONTS["mono"]).pack(anchor="w", pady=(12, 6))
                     build_issue_list(details, issues, pal, repo_path, show_file=False, wrap=760)
+                if listed:
+                    build_remaining_list(details, listed, pal).pack(fill="x", pady=(12, 0))
             details.pack(fill="x", pady=(6, 0))
             toggle.config(text="Hide details ▴")
         state["open"] = not state["open"]
 
     toggle.config(command=_toggle)
     toggle.pack(side="right")
+    # Packed last so the buttons keep their size and the summary wraps instead.
+    summary_lbl.pack(side="left", fill="x", expand=True)
+    ui_kit.wrap_label(summary_lbl)
     return wrap

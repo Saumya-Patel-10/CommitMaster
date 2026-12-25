@@ -16,6 +16,7 @@ from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 from typing import Dict, List, Optional
 
+from commitmaster import ui_kit
 from commitmaster.commit_engine import GROUP_LABELS
 from commitmaster.logger import get
 
@@ -43,6 +44,28 @@ C = {
     "btn2_bg":     "#3a4460",
     "btn2_fg":     "#e6edf3",
 }
+
+
+
+def _sync_palette() -> None:
+    """Point the dialog palette at the live app theme so dialogs match the app."""
+    try:
+        from commitmaster.app_styles import COLORS
+    except Exception:
+        return
+    C.update({
+        "bg": COLORS["bg_dark"], "bg2": COLORS["bg_card"], "bg3": COLORS["bg_medium"],
+        "border": COLORS["border"], "accent": COLORS["accent"], "accent_dark": COLORS["accent_dark"],
+        "text": COLORS["text_primary"], "text2": COLORS["text_secondary"],
+        "warn_bg": COLORS["warning_bg"], "warn_fg": COLORS["warning"], "err_fg": COLORS["error"],
+        "entry_bg": COLORS["bg_input"], "entry_fg": COLORS["text_primary"], "entry_sel": COLORS["accent_border"],
+        "btn_bg": COLORS["accent"], "btn_fg": COLORS["text_on_accent"],
+        "btn2_bg": COLORS["bg_medium"], "btn2_fg": COLORS["text_primary"],
+        "muted": COLORS["text_muted"], "btn2_hover": COLORS["bg_card_hover"],
+    })
+
+
+_sync_palette()
 
 GROUP_ICONS = {
     "feat":  "✨",
@@ -112,7 +135,8 @@ def run_in_ui_thread(fn) -> None:
 # ── Helper: build a root window (hidden) ──────────────────────────────────────
 
 def _make_root() -> tk.Tk:
-    root = tk.Tk()
+    _sync_palette()
+    root = ui_kit.new_root()
     root.withdraw()
     root.configure(bg=C["bg"])
     try:
@@ -123,6 +147,7 @@ def _make_root() -> tk.Tk:
 
 
 def _style_window(win: tk.Toplevel) -> None:
+    _sync_palette()
     win.configure(bg=C["bg"])
     try:
         win.attributes("-alpha", 0.0)
@@ -155,7 +180,9 @@ def _button(parent, text, command, accent=True, **kw):
                     relief="flat", padx=16, pady=6,
                     font=("Segoe UI", 10, "bold"),
                     cursor="hand2", bd=0, **kw)
-    btn.bind("<Enter>", lambda e: btn.config(bg=C["accent_dark"] if accent else "#4a5470"))
+    btn.config(highlightthickness=1, highlightbackground=C["accent"] if accent else C["border"],
+               highlightcolor=C["accent"])
+    btn.bind("<Enter>", lambda e: btn.config(bg=C["accent_dark"] if accent else C.get("btn2_hover", C["border"])))
     btn.bind("<Leave>", lambda e: btn.config(bg=bg))
     return btn
 
@@ -303,7 +330,7 @@ def preview_and_commit(
     Show the commit preview dialog.
     - groups:    {group_name: [file_paths]}  (sensitive excluded from edit)
     - ai_future: a Future[dict] that resolves to {group: message}.
-                 While pending, the entry boxes show "⏳ AI is thinking…" and
+                 While pending, the entry boxes show "⏳ Writing…" and
                  update automatically when the future completes.
     Returns ("commit", {group: message}) or None if cancelled.
     """
@@ -726,101 +753,67 @@ def ask_pre_commit_issues_warning(
         top_frame = tk.Frame(outer, bg=C["bg"])
         top_frame.pack(fill="x", pady=(0, 10))
 
+        from commitmaster import ui_kit
+        from commitmaster.app_styles import FONTS
         header_lbl = tk.Label(
             top_frame,
-            text="⚠️  Pre-Commit Warning: Issues Found in Changed Files",
-            fg=C["warn_fg"] if summary["errors"] == 0 else C["err_fg"],
+            text="Review these findings before you commit",
+            fg=C["text"],
             bg=C["bg"],
-            font=("Segoe UI", 12, "bold"),
+            font=FONTS["heading_lg"],
         )
         header_lbl.pack(anchor="w")
 
-        repo_info = f" in repository '{repo_name}'" if repo_name else ""
+        repo_info = f" in {repo_name}" if repo_name else ""
         sub_lbl = tk.Label(
             top_frame,
-            text=f"CommitMaster detected potential problems{repo_info}. Please inspect before committing:",
+            text=f"The pre-commit scan found problems in the changed files{repo_info}.",
             fg=C["text2"],
             bg=C["bg"],
-            font=("Segoe UI", 9),
+            font=FONTS["body_sm"],
         )
-        sub_lbl.pack(anchor="w", pady=(2, 6))
+        sub_lbl.pack(anchor="w", pady=(4, 10))
 
-        # Metric Badges Row
+        # Metric pills
         badges_row = tk.Frame(top_frame, bg=C["bg"])
         badges_row.pack(fill="x", pady=(0, 6))
-
+        pills = []
         if summary.get("virus_threats", 0) > 0:
-            tk.Label(
-                badges_row, text=f" 🦠 {summary['virus_threats']} Virus/Malware ",
-                fg="#ffffff", bg="#b91c1c", font=("Segoe UI", 9, "bold"), padx=6, pady=2
-            ).pack(side="left", padx=(0, 8))
-
+            pills.append((f"{summary['virus_threats']} virus / malware", "error"))
         if summary.get("exploit_vectors", 0) > 0:
-            tk.Label(
-                badges_row, text=f" 🔓 {summary['exploit_vectors']} Exploit Vectors ",
-                fg="#ffffff", bg="#7c3aed", font=("Segoe UI", 9, "bold"), padx=6, pady=2
-            ).pack(side="left", padx=(0, 8))
-
+            pills.append((f"{summary['exploit_vectors']} exploit vectors", "error"))
         if summary.get("security_breaches", 0) > 0:
-            tk.Label(
-                badges_row, text=f" 🚨 {summary['security_breaches']} Breaches/Leaks ",
-                fg="#ffffff", bg="#c2410c", font=("Segoe UI", 9, "bold"), padx=6, pady=2
-            ).pack(side="left", padx=(0, 8))
-
+            pills.append((f"{summary['security_breaches']} breaches / leaks", "error"))
         if summary["errors"] > 0:
-            tk.Label(
-                badges_row, text=f" ❌ {summary['errors']} Syntax / Critical Errors ",
-                fg="#ffffff", bg="#da3633", font=("Segoe UI", 9, "bold"), padx=6, pady=2
-            ).pack(side="left", padx=(0, 8))
-
+            pills.append((f"{summary['errors']} critical errors", "error"))
         if summary["security"] > 0 and not (summary.get("virus_threats") or summary.get("exploit_vectors") or summary.get("security_breaches")):
-            tk.Label(
-                badges_row, text=f" 🛡️ {summary['security']} Security / Secret Leaks ",
-                fg="#ffffff", bg="#d29922", font=("Segoe UI", 9, "bold"), padx=6, pady=2
-            ).pack(side="left", padx=(0, 8))
-
+            pills.append((f"{summary['security']} security / secret leaks", "error"))
         if summary["warnings"] > 0:
-            tk.Label(
-                badges_row, text=f" ⚠️ {summary['warnings']} Warnings ",
-                fg="#ffffff", bg="#9e6a03", font=("Segoe UI", 9, "bold"), padx=6, pady=2
-            ).pack(side="left")
+            pills.append((f"{summary['warnings']} warnings", "warning"))
+        for text, tone in pills:
+            ui_kit.pill(badges_row, text, tone).pack(side="left", padx=(0, 8))
 
         def _do_copy_log(btn_widget):
             from commitmaster.file_inspector import format_issue_report
             try:
                 win.clipboard_clear()
                 win.clipboard_append(format_issue_report(issues_by_file, repo_name=repo_name))
-                btn_widget.config(text="✔ Vulnerability Log Copied!")
-                btn_widget.after(2000, lambda: btn_widget.winfo_exists() and btn_widget.config(text="📋 Copy Entire Vulnerability Log"))
+                btn_widget.config(text="✔ Copied")
+                btn_widget.after(2000, lambda: btn_widget.winfo_exists() and btn_widget.config(text="Copy log"))
             except tk.TclError:
                 pass
-
-        top_copy_btn = tk.Button(
-            badges_row, text="📋 Copy Entire Vulnerability Log", font=("Segoe UI", 9, "bold"),
-            fg="#ffffff", bg="#8a3b14", activebackground="#a84718", activeforeground="#ffffff",
-            relief="flat", bd=0, cursor="hand2", padx=10, pady=2,
-            command=lambda: _do_copy_log(top_copy_btn)
-        )
-        top_copy_btn.pack(side="right")
 
         def _do_save_md(btn_widget):
             from commitmaster.issue_view import save_markdown_report
             save_markdown_report(win, issues_by_file, repo_name=repo_name, button=btn_widget)
-
-        top_md_btn = tk.Button(
-            badges_row, text="⬇ Download Markdown", font=("Segoe UI", 9, "bold"),
-            fg="#ffffff", bg="#1f6feb", activebackground="#388bfd", activeforeground="#ffffff",
-            relief="flat", bd=0, cursor="hand2", padx=10, pady=2,
-            command=lambda: _do_save_md(top_md_btn)
-        )
-        top_md_btn.pack(side="right", padx=(0, 8))
 
         # Scrollable issues container
         list_card = tk.Frame(outer, bg=C["bg2"], highlightthickness=1, highlightbackground=C["border"])
         list_card.pack(fill="both", expand=True, pady=(4, 14))
 
         canvas = tk.Canvas(list_card, bg=C["bg2"], highlightthickness=0, bd=0)
-        scrollbar = ttk.Scrollbar(list_card, orient="vertical", command=canvas.yview)
+        ui_kit.install_theme(win)
+        scrollbar = ui_kit.scrollbar(list_card, "vertical", canvas.yview)
         scroll_content = tk.Frame(canvas, bg=C["bg2"], padx=10, pady=10)
 
         scroll_content.bind(
@@ -851,17 +844,22 @@ def ask_pre_commit_issues_warning(
         # Populate file issue items (code snippet + explanation + fix for each)
         from commitmaster.issue_view import build_issue_card
         pal = {"bg": C["bg2"], "bg2": C["bg3"], "code_bg": C["entry_bg"], "text": C["text"],
-               "text2": C["text2"], "muted": "#6e7681", "border": C["border"]}
-        for file_path, issues in issues_by_file.items():
+               "text2": C["text2"], "muted": C.get("muted", "#6e7681"), "border": C["border"]}
+        from commitmaster.issue_view import split_for_display
+        shown, listed = split_for_display(issues_by_file)
+        for file_path, issues in shown:
             f_hdr = tk.Frame(scroll_content, bg=C["bg2"])
             f_hdr.pack(fill="x", pady=(4, 6))
-            tk.Label(f_hdr, text=f"📄 {file_path}", fg=C["text"], bg=C["bg2"],
-                     font=("Segoe UI", 10, "bold")).pack(side="left")
+            tk.Label(f_hdr, text=file_path, fg=C["text"], bg=C["bg2"],
+                     font=FONTS["mono"]).pack(side="left")
             tk.Label(f_hdr, text=f"{len(issues)} issue{'s' if len(issues) != 1 else ''}", fg=C["text2"],
                      bg=C["bg2"], font=("Segoe UI", 9)).pack(side="left", padx=(8, 0))
             for issue in issues:
                 build_issue_card(scroll_content, issue, pal, repo_path=repo_path,
                                  show_file=False, wrap=720).pack(fill="x", pady=(0, 8))
+        if listed:
+            from commitmaster.issue_view import build_remaining_list
+            build_remaining_list(scroll_content, listed, pal).pack(fill="x", pady=(8, 4))
         scroll_content.update_idletasks()
         _bind_wheel(scroll_content)
         canvas.bind("<MouseWheel>", _on_mousewheel)
@@ -878,55 +876,19 @@ def ask_pre_commit_issues_warning(
             result["proceed"] = True
             on_finish()
 
-        cancel_btn = tk.Button(
-            btn_row,
-            text="🛑  Cancel Commit & Fix Issues (Recommended)",
-            font=("Segoe UI", 10, "bold"),
-            fg="#ffffff",
-            bg="#da3633",
-            activebackground="#b62324",
-            activeforeground="#ffffff",
-            relief="flat",
-            bd=0,
-            cursor="hand2",
-            padx=14,
-            pady=8,
-            command=_cancel,
-        )
-        cancel_btn.pack(side="left", padx=(0, 10))
+        cancel_btn = ui_kit.button(btn_row, "Cancel commit and fix", _cancel, kind="primary")
+        cancel_btn.pack(side="left", padx=(0, 8))
 
-        proceed_btn = tk.Button(
-            btn_row,
-            text="⚠️  Proceed Anyway (Ignore Warnings)",
-            font=("Segoe UI", 9),
-            fg=C["text2"],
-            bg=C["btn2_bg"],
-            activebackground=C["border"],
-            activeforeground=C["text"],
-            relief="flat",
-            bd=0,
-            cursor="hand2",
-            padx=12,
-            pady=8,
-            command=_proceed,
-        )
+        proceed_btn = ui_kit.button(btn_row, "Commit anyway", _proceed, kind="danger")
         proceed_btn.pack(side="left")
 
-        copy_all_btn = tk.Button(
-            btn_row, text="📋 Copy Entire Vulnerability Log", font=("Segoe UI", 9, "bold"),
-            fg="#ffffff", bg="#8a3b14", activebackground="#a84718", activeforeground="#ffffff",
-            relief="flat", bd=0, cursor="hand2", padx=12, pady=8,
-            command=lambda: _do_copy_log(copy_all_btn),
-        )
+        copy_all_btn = ui_kit.button(btn_row, "Copy log", lambda: _do_copy_log(copy_all_btn), kind="secondary")
         copy_all_btn.pack(side="right")
 
-        md_all_btn = tk.Button(
-            btn_row, text="⬇ Download Markdown", font=("Segoe UI", 9, "bold"),
-            fg="#ffffff", bg="#1f6feb", activebackground="#388bfd", activeforeground="#ffffff",
-            relief="flat", bd=0, cursor="hand2", padx=12, pady=8,
-            command=lambda: _do_save_md(md_all_btn),
-        )
+        md_all_btn = ui_kit.button(btn_row, "⬇ Download Markdown", lambda: _do_save_md(md_all_btn),
+                                   kind="secondary")
         md_all_btn.pack(side="right", padx=(0, 8))
+        cancel_btn.focus_set()
 
         win.protocol("WM_DELETE_WINDOW", _cancel)
         win.update_idletasks()

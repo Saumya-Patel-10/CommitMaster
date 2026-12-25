@@ -55,11 +55,11 @@ class TestCloudServerAndAuth(unittest.TestCase):
         self.assertIsNone(conflict)
 
         # Existing user
-        admin_uname = db.get_admin_username()
-        conflict_u = db.check_user_exists(admin_uname, "other@example.com")
+        db.create_user("existing_user", "existing@example.com", "Existing", "existing-pass-1")
+        conflict_u = db.check_user_exists("existing_user", "other@example.com")
         self.assertEqual(conflict_u, "username")
 
-        conflict_e = db.check_user_exists("other_name", "test.admin@example.com")
+        conflict_e = db.check_user_exists("other_name", "existing@example.com")
         self.assertEqual(conflict_e, "email")
 
     def test_02_server_health(self):

@@ -1,19 +1,13 @@
 """
-CommitMaster — Desktop Application Entrypoint (public USER edition).
-====================================================================
-This is the public user entry. The Store package name stays SaumyaPatel.CommitMaster.
-This revision has not been packed as an MSIX or submitted to the Store.
+CommitMaster — the desktop app.
+===============================
+One app for everyone: sign in, then the user workspace. There is no administrator
+in this app and no way to open one from it. Administration is a separate program
+with its own credentials (admin_terminal.py), which is never packaged with the app.
 
-  • It contains NO administrator account and NO admin console. Every person who
-    installs it gets the personal User Dashboard for their own account only.
-  • On first launch (or whenever there is no valid saved session) the sign-in
-    screen is shown: sign in if you already have an account, or create one.
-  • A previous session is resumed only when its stored token is still valid.
-  • Quick sign-in entries can be removed from the login screen.
-
-This entry point is the public user product. It never imports or opens the
-administrator console. A handoff from the admin app can open this user's own
-workspace, or a read-only impersonation session, in a separate process.
+A fresh install always starts at the sign-in screen and shows nobody's details.
+An account that is an administrator on a cloud server gets the same standard
+workspace as everyone else, and its session is never saved on the device.
 
 Run: python app.py
 """
@@ -27,13 +21,11 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 if APP_DIR not in sys.path:
     sys.path.insert(0, APP_DIR)
 
+from commitmaster import ui_kit
 from commitmaster import paths
 from commitmaster import database as db
 from commitmaster import account_manager
-from commitmaster import product
-from commitmaster import user_mode
 from commitmaster.login_window import LoginWindow
-from commitmaster.user_dashboard import UserDashboard
 
 _TOKEN_FILE = paths.get_token_path()
 
@@ -67,10 +59,8 @@ def _clear_token() -> None:
 def _resume_saved_session():
     """
     Return the user for a previously signed-in session ONLY if its token is still valid.
-    Never falls back to any particular account; returns None to show the sign-in screen.
+    An administrator account is never resumed: it always signs in with a password.
     """
-    # An explicit logout clears the active account pointer and token file,
-    # so nothing is resumed after the user signed out.
     active_id = account_manager.get_active_account_id()
     if active_id is None:
         return None
@@ -84,12 +74,9 @@ def _resume_saved_session():
     if not user:
         return None
     user = dict(user)
-    # The token must belong to the account that is marked active on this device.
     if user.get("id") != active_id:
         return None
-    # An administrator account is never resumed without a password. Older builds
-    # shared a data folder with the admin console and left its session here.
-    if (user.get("role") or "").lower() == "admin" or account_manager.is_privileged_account(user.get("id")):
+    if account_manager.is_privileged(user):
         _clear_token()
         try:
             account_manager.clear_active_account()
@@ -100,7 +87,7 @@ def _resume_saved_session():
 
 
 def _run_first_run_setup() -> None:
-    """Show the AI setup wizard once on a fresh install. Never blocks app start on errors."""
+    """Show the local model setup wizard once on a fresh install. Never blocks start-up."""
     try:
         from commitmaster import ai_setup
         if not ai_setup.needs_first_run_setup():
@@ -113,7 +100,7 @@ def _run_first_run_setup() -> None:
 
 
 def _auto_configure_ai_async() -> None:
-    """After sign-in, detect/start the local AI server and fill in port, URL and model."""
+    """After sign-in, detect/start the local model server and fill in port, URL and model."""
     import threading
 
     def work():
@@ -126,153 +113,108 @@ def _auto_configure_ai_async() -> None:
     threading.Thread(target=work, daemon=True, name="ai-autoconfig").start()
 
 
-class HandoffRejected(RuntimeError):
-    """The handoff's session token did not prove who the workspace belongs to."""
+def _sign_in():
+    """Show the sign-in screen. Returns the user, or None if the window was closed."""
+    result = {"user": None}
+
+    def on_login_success(u: dict):
+        result["user"] = u
+
+    win = LoginWindow(on_success=on_login_success)
+    win.run()
+    user = result["user"] or getattr(win, "authenticated_user", None)
+    return dict(user) if user else None
 
 
-def _apply_handoff(handoff: dict) -> dict:
-    """A handoff may open a normal workspace or a read-only impersonation. Never admin.
-
-    The handoff file is only a pointer. Anyone can start the app with --handoff and a
-    file they wrote, so the account comes from validating the session token, never
-    from the file's user fields.
-    """
-    claimed = dict(handoff.get("user") or {})
-    token = handoff.get("token") or ""
-    if not token:
-        raise HandoffRejected("handoff is missing a session token")
-    try:
-        verified = db.validate_session_token(token)
-    except Exception:
-        verified = None
-    if not verified:
-        raise HandoffRejected("handoff session token is not valid")
-    verified = dict(verified)
-    if claimed.get("id") is not None and claimed.get("id") != verified.get("id"):
-        raise HandoffRejected("handoff names a different account than its session token")
-    user = {k: v for k, v in verified.items()
-            if k not in ("password", "password_hash", "token", "github_token")}
-    user["role"] = "user"
-    _save_token(token)
+def _start_session(user: dict) -> dict:
+    """Start the workspace session for a signed-in account and return what the workspace shows."""
+    privileged = account_manager.is_privileged(user)
+    workspace_user = {k: v for k, v in user.items()
+                      if k not in ("password", "password_hash", "token", "github_token")}
+    workspace_user["role"] = "user"
+    token = db.create_session_token(user["id"])
     db.set_active_session_token(token)
-    if handoff.get("read_only"):
-        os.environ["COMMITMASTER_SESSION_READ_ONLY"] = "1"
-    else:
-        os.environ.pop("COMMITMASTER_SESSION_READ_ONLY", None)
-    user["_session_mode"] = handoff.get("mode") or "workspace"
-    user["_session_banner"] = handoff.get("banner") or ""
-    user["_session_expires"] = handoff.get("expires_at") or ""
-    user["_session_justification"] = handoff.get("justification") or ""
-    return user
-
-
-def run_session_loop(handoff: dict | None = None) -> None:
-    """Sign-in / dashboard lifecycle for the public user product and the demo product."""
-    if product.is_admin():
-        raise RuntimeError("the user session cannot run inside the admin product")
+    if privileged:
+        return workspace_user           # a server administrator: never saved on this device
+    _save_token(token)
     try:
-        from commitmaster import windows_integration
-        windows_integration.set_dpi_awareness()
-        edition_name = "demo" if product.is_demo() else "user"
-        windows_integration.init_app_user_model_id(edition_name)
-        windows_integration.register_windows_app(edition_name)
+        account_manager.save_account(workspace_user, token)
+    except Exception:
+        pass
+    return workspace_user
 
-        db.init_db()
 
+def _run_user_workspace(user: dict) -> dict:
+    from commitmaster.user_dashboard import UserDashboard
+    state = {"action": "exit", "next_user": None}
+
+    def on_logout():
+        _clear_token()
         try:
-            # A previous run may have died mid-commit/push. Record it; an interrupted push is
-            # marked "uncertain" so it is never retried blindly.
-            from commitmaster import git_ops
-            from commitmaster.logger import get as _get_logger
-            for item in git_ops.recover_interrupted_operations():
-                _get_logger("app").warning(
-                    "Recovered interrupted %s in %s at stage '%s' (commit created: %s, push marked uncertain: %s)",
-                    item.get("kind"), item.get("repo"), item.get("stage"),
-                    item.get("commit_created"), item.get("push_marked_uncertain", False))
+            account_manager.clear_active_account()
         except Exception:
             pass
+        state["action"] = "logout"
+        state["next_user"] = None
 
-        # Older builds shared one data folder with the admin console. Remove any admin
-        # session they left here so this app never opens straight into that account.
-        try:
-            account_manager.forget_privileged_sessions()
-        except Exception:
-            pass
+    def on_switch_account(switched_user: dict):
+        state["action"] = "switch"
+        state["next_user"] = switched_user
 
-        if handoff is None and not product.is_demo():
-            _run_first_run_setup()
+    dashboard = UserDashboard(user=user, on_logout=on_logout, on_switch_account=on_switch_account)
+    dashboard.run()
+    if getattr(dashboard, "next_action", None):
+        state["action"] = dashboard.next_action
+        state["next_user"] = getattr(dashboard, "next_user", None)
+    return state
 
-        current_user = None
-        if handoff:
-            try:
-                current_user = _apply_handoff(handoff)
-            except HandoffRejected as exc:
-                from commitmaster.logger import get as _get_logger
-                _get_logger("app").warning("Ignored a handoff: %s", exc)
-                handoff = None
-        else:
-            current_user = _resume_saved_session()
 
+def _bootstrap() -> None:
+    from commitmaster import windows_integration
+    windows_integration.set_dpi_awareness()
+    windows_integration.init_app_user_model_id()
+    windows_integration.register_windows_app()
+
+    # Builds before this one had an in-app administrator and could leave its session or quick
+    # sign-in entry here. Clear those while the old role is still recorded; init_db then turns
+    # the account into a standard one that signs in with its password like any other.
+    try:
+        account_manager.forget_privileged_sessions()
+    except Exception:
+        pass
+    db.init_db()
+
+    try:
+        # A previous run may have died mid-commit/push. Record it; an interrupted push is
+        # marked "uncertain" so it is never retried blindly.
+        from commitmaster import git_ops
+        from commitmaster.logger import get as _get_logger
+        for item in git_ops.recover_interrupted_operations():
+            _get_logger("app").warning(
+                "Recovered interrupted %s in %s at stage '%s' (commit created: %s, push marked uncertain: %s)",
+                item.get("kind"), item.get("repo"), item.get("stage"),
+                item.get("commit_created"), item.get("push_marked_uncertain", False))
+    except Exception:
+        pass
+
+
+def run_session_loop() -> None:
+    """Sign-in, then the user workspace, until the app closes."""
+    try:
+        _bootstrap()
+        _run_first_run_setup()
+        current_user = _resume_saved_session()
         while True:
             if not current_user:
-                auth_result = {"user": None}
-
-                def on_login_success(u: dict):
-                    auth_result["user"] = u
-
-                win = LoginWindow(on_success=on_login_success, app_type="demo" if product.is_demo() else "user")
-                win.run()
-
-                current_user = auth_result["user"] or getattr(win, "authenticated_user", None)
+                current_user = _sign_in()
                 if not current_user:
                     break  # window closed without signing in
-
-            user_dict = dict(current_user)
-            # This process is the user or demo product. Account role cannot open an admin surface.
-            user_dict["role"] = "user"
-            if not handoff:
-                token = db.create_session_token(user_dict["id"])
-                _save_token(token)
-                db.set_active_session_token(token)
-                try:
-                    account_manager.save_account(user_dict, token)
-                except Exception:
-                    pass
-
             _auto_configure_ai_async()
-
-            session_state = {"action": "exit", "next_user": None}
-
-            def on_logout():
-                _clear_token()
-                try:
-                    account_manager.clear_active_account()
-                except Exception:
-                    pass
-                session_state["action"] = "logout"
-                session_state["next_user"] = None
-
-            def on_switch_account(switched_user: dict):
-                session_state["action"] = "switch"
-                session_state["next_user"] = switched_user
-
-            dashboard = UserDashboard(
-                user=user_dict,
-                on_logout=on_logout,
-                on_switch_account=on_switch_account,
-            )
-            dashboard.run()
-            if getattr(dashboard, "next_action", None):
-                session_state["action"] = dashboard.next_action
-                session_state["next_user"] = getattr(dashboard, "next_user", None)
-            handoff = None
-
-            if session_state["action"] == "switch" and session_state["next_user"]:
-                current_user = session_state["next_user"]
-                continue
-            elif session_state["action"] == "logout":
+            state = _run_user_workspace(_start_session(current_user))
+            if state["action"] == "switch" and state["next_user"]:
+                current_user = dict(state["next_user"])
+            elif state["action"] == "logout":
                 current_user = None
-                continue
             else:
                 break
 
@@ -280,7 +222,9 @@ def run_session_loop(handoff: dict | None = None) -> None:
         import traceback
         err_msg = traceback.format_exc()
         try:
-            root = tk.Tk()
+            from commitmaster.logger import get as _get_logger
+            _get_logger("app").error("Start-up failed:\n%s", err_msg)
+            root = ui_kit.new_root()
             root.withdraw()
             messagebox.showerror(
                 "CommitMaster — Error",
@@ -294,19 +238,8 @@ def run_session_loop(handoff: dict | None = None) -> None:
 
 
 def launch_app():
-    """Public user entry point. Demo may already have locked the process."""
-    if not product.is_locked():
-        product.activate("user")
-    if product.is_admin():
-        raise RuntimeError("the user entry point cannot start the admin product")
-    ignored = {"--admin", "--admin-edition"}
-    if any(arg in ignored for arg in sys.argv[1:]):
-        sys.argv = [sys.argv[0]] + [arg for arg in sys.argv[1:] if arg not in ignored]
-    try:
-        handoff = user_mode.consume_handoff(sys.argv[1:])
-    except user_mode.HandoffError:
-        handoff = None  # a bad handoff falls back to the normal sign-in screen
-    run_session_loop(handoff=handoff)
+    """The single CommitMaster entry point. Command-line arguments are ignored."""
+    run_session_loop()
 
 
 if __name__ == "__main__":

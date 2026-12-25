@@ -9,6 +9,7 @@ import os
 import sys
 import time
 import unittest
+from commitmaster import ui_kit
 import tkinter as tk
 
 from commitmaster import config, database as db
@@ -32,7 +33,7 @@ class TestNotificationReminders(unittest.TestCase):
 
     def test_notification_toast_creation_and_close(self):
         """Test bottom-right toast creation, positioning, and programmatic close."""
-        root = tk.Tk()
+        root = ui_kit.new_root()
         root.withdraw()
 
         toast = NotificationToast(
@@ -55,11 +56,11 @@ class TestNotificationReminders(unittest.TestCase):
 
     def test_database_reminder_preferences(self):
         """Test user_preferences contains reminder columns and updates correctly."""
-        # Check admin user
-        admin = db.get_user(1)
-        self.assertIsNotNone(admin)
+        name = f"reminder_{time.time_ns()}"
+        uid = db.create_user(name, f"{name}@example.com", "Reminder Test", "synthetic-pass-1")
+        self.assertIsNotNone(uid)
 
-        prefs = db.get_preferences(1)
+        prefs = db.get_preferences(uid)
         self.assertIn("reminder_interval_enabled", prefs)
         self.assertIn("reminder_interval_hours", prefs)
         self.assertIn("reminder_interval_minutes", prefs)
@@ -68,7 +69,7 @@ class TestNotificationReminders(unittest.TestCase):
 
         # Update values
         db.update_preferences(
-            1,
+            uid,
             reminder_interval_enabled=1,
             reminder_interval_hours=2,
             reminder_interval_minutes=30,
@@ -76,7 +77,7 @@ class TestNotificationReminders(unittest.TestCase):
             reminder_only_if_dirty=1,
         )
 
-        updated = db.get_preferences(1)
+        updated = db.get_preferences(uid)
         self.assertEqual(updated["reminder_interval_hours"], 2)
         self.assertEqual(updated["reminder_interval_minutes"], 30)
         self.assertEqual(updated["reminder_interval_enabled"], 1)
@@ -130,7 +131,7 @@ class TestNotificationReminders(unittest.TestCase):
 
     def test_did_you_commit_toast_actions(self):
         """Test did_you_commit toast mode has Yes and No handlers."""
-        root = tk.Tk()
+        root = ui_kit.new_root()
         root.withdraw()
 
         yes_called = [False]

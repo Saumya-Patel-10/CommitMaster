@@ -5,6 +5,7 @@ Targeted tests for:
 3. Admin user management multi-select & bulk operations
 """
 import unittest
+from commitmaster import ui_kit
 import tkinter as tk
 from commitmaster import database as db
 from commitmaster import charts
@@ -17,7 +18,7 @@ class TestIssueFixes(unittest.TestCase):
         db.init_db()
 
     def test_01_capitalio_performance_chart_multi_series_and_toggles(self):
-        root = tk.Tk()
+        root = ui_kit.new_root()
         root.withdraw()
         dates = ["2026-10-10", "2026-10-11", "2026-10-12", "2026-10-13", "2026-10-14"]
         series_dict = {
@@ -61,34 +62,6 @@ class TestIssueFixes(unittest.TestCase):
         src = inspect.getsource(notification_toast.show_toast)
         self.assertNotIn("notification.notify", src)
         self.assertNotIn("from plyer import notification", src)
-
-    def test_03_bulk_user_operations_in_database(self):
-        import time
-        ts = time.time_ns()
-        # Create test users with unique usernames
-        u1 = db.create_user(f"bulk_u1_{ts}", f"u1_{ts}@example.com", "User One", "P@ss12345", "user")
-        u2 = db.create_user(f"bulk_u2_{ts}", f"u2_{ts}@example.com", "User Two", "P@ss12345", "user")
-        self.assertIsNotNone(u1)
-        self.assertIsNotNone(u2)
-
-        # Bulk disable
-        updated = db.bulk_update_users_active([u1, u2], 0, exclude_user_id=1)
-        self.assertEqual(updated, 2)
-        self.assertFalse(db.get_user(u1)["is_active"])
-        self.assertFalse(db.get_user(u2)["is_active"])
-
-        # Bulk enable
-        updated = db.bulk_update_users_active([u1, u2], 1, exclude_user_id=1)
-        self.assertEqual(updated, 2)
-        self.assertTrue(db.get_user(u1)["is_active"])
-        self.assertTrue(db.get_user(u2)["is_active"])
-
-        # Bulk delete
-        deleted = db.bulk_delete_users([u1, u2], hard=True, exclude_user_id=1)
-        self.assertEqual(deleted, 2)
-        self.assertIsNone(db.get_user(u1))
-        self.assertIsNone(db.get_user(u2))
-
 
 if __name__ == "__main__":
     unittest.main()

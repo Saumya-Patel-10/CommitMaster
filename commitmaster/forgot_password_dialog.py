@@ -129,8 +129,8 @@ class ForgotPasswordDialog:
 
         self._find_btn = tk.Button(
             self._step1_frame, text="Next: Answer Security Questions →",
-            font=FONTS["heading_sm"], bg=COLORS["accent"], fg="#ffffff",
-            activebackground=COLORS["accent_hover"], activeforeground="#ffffff",
+            font=FONTS["heading_sm"], bg=COLORS["accent"], fg=COLORS["text_on_accent"],
+            activebackground=COLORS["accent_hover"], activeforeground=COLORS["text_on_accent"],
             relief="flat", cursor="hand2", bd=0, padx=14, pady=8,
             command=self._find_account
         )
@@ -212,8 +212,8 @@ class ForgotPasswordDialog:
 
         self._reset_btn = tk.Button(
             btn_box, text="Reset Password", font=FONTS["heading_sm"],
-            bg=COLORS["accent"], fg="#ffffff",
-            activebackground=COLORS["accent_hover"], activeforeground="#ffffff",
+            bg=COLORS["accent"], fg=COLORS["text_on_accent"],
+            activebackground=COLORS["accent_hover"], activeforeground=COLORS["text_on_accent"],
             relief="flat", cursor="hand2", bd=0, padx=16, pady=7,
             command=self._do_reset_password
         )

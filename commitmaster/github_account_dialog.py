@@ -10,6 +10,7 @@ from tkinter import messagebox, ttk
 from typing import Dict, Optional, Callable, List
 
 from commitmaster import database as db
+from commitmaster import ui_kit
 from commitmaster.app_styles import COLORS, FONTS
 from commitmaster.github_service import verify_github_token, mask_token, fetch_user_repositories
 
@@ -56,8 +57,8 @@ class GitHubAccountDialog:
         btn_bar.pack(side="bottom", fill="x")
 
         save_btn = tk.Button(btn_bar, text="  💾 Save GitHub Account  ", font=FONTS["heading_sm"],
-                             fg="white", bg=COLORS["accent"], activebackground=COLORS["accent_hover"],
-                             activeforeground="white", relief="flat", bd=0, cursor="hand2",
+                             fg=COLORS["text_on_accent"], bg=COLORS["accent"], activebackground=COLORS["accent_hover"],
+                             activeforeground=COLORS["text_on_accent"], relief="flat", bd=0, cursor="hand2",
                              padx=20, pady=9, command=self._save_account)
         save_btn.pack(side="left", padx=(0, 10))
 
@@ -78,7 +79,7 @@ class GitHubAccountDialog:
         canvas_outer.pack(side="top", fill="both", expand=True)
 
         self._canvas = tk.Canvas(canvas_outer, bg=COLORS["bg_dark"], highlightthickness=0)
-        self._scrollbar = tk.Scrollbar(canvas_outer, orient="vertical", command=self._canvas.yview)
+        self._scrollbar = ui_kit.scrollbar(canvas_outer, "vertical", self._canvas.yview)
         self._canvas.configure(yscrollcommand=self._scrollbar.set)
 
         self._scrollbar.pack(side="right", fill="y")
@@ -128,9 +129,9 @@ class GitHubAccountDialog:
         web_btns.pack(fill="x")
 
         open_web_btn = tk.Button(web_btns, text="🌐 Open GitHub Web Sign-In",
-                                 font=FONTS["label_bold"], fg="white",
+                                 font=FONTS["label_bold"], fg=COLORS["text_on_accent"],
                                  bg=COLORS["accent"], activebackground=COLORS["accent_hover"],
-                                 activeforeground="white", relief="flat", bd=0,
+                                 activeforeground=COLORS["text_on_accent"], relief="flat", bd=0,
                                  cursor="hand2", padx=12, pady=6,
                                  command=self._open_web_sign_in)
         open_web_btn.pack(side="left", padx=(0, 8))
@@ -365,8 +366,8 @@ class SelectGitHubReposDialog:
 
         self._submit_btn = tk.Button(
             btn_bar, text="  ✓ Authorize Selected Repositories  ",
-            font=FONTS["heading_sm"], fg="white", bg=COLORS["accent"],
-            activebackground=COLORS["accent_hover"], activeforeground="white",
+            font=FONTS["heading_sm"], fg=COLORS["text_on_accent"], bg=COLORS["accent"],
+            activebackground=COLORS["accent_hover"], activeforeground=COLORS["text_on_accent"],
             relief="flat", bd=0, cursor="hand2", padx=18, pady=9,
             command=self._save_selected
         )
@@ -449,7 +450,7 @@ class SelectGitHubReposDialog:
         list_outer.pack(side="top", fill="both", expand=True)
 
         self._canvas = tk.Canvas(list_outer, bg=COLORS["bg_dark"], highlightthickness=0)
-        self._scrollbar = tk.Scrollbar(list_outer, orient="vertical", command=self._canvas.yview)
+        self._scrollbar = ui_kit.scrollbar(list_outer, "vertical", self._canvas.yview)
         self._canvas.configure(yscrollcommand=self._scrollbar.set)
 
         self._scrollbar.pack(side="right", fill="y")

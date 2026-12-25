@@ -211,6 +211,18 @@ def _pump(stream, name: str, sink: List[bytes], on_line, state: dict) -> None:
         pass
 
 
+def _feed(stream, data: bytes) -> None:
+    try:
+        stream.write(data)
+    except OSError:
+        pass                                  # the process ended early; its exit code tells why
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
 def _decode(chunks: List[bytes]) -> str:
     """Same text semantics as subprocess(text=True): UTF-8 and universal newlines."""
     text = b"".join(chunks).decode("utf-8", errors="replace")
@@ -226,6 +238,7 @@ def run_process(
     idle_timeout: Optional[float] = None,
     cancel: Optional[threading.Event] = None,
     on_line: Optional[Callable[[str, str], None]] = None,
+    stdin_data: Optional[bytes] = None,
 ) -> ProcResult:
     """Run a command to completion with timeout, idle timeout and cancellation.
 
@@ -235,10 +248,14 @@ def run_process(
     started = time.monotonic()
     proc = subprocess.Popen(
         list(args), cwd=cwd, env=env if env is not None else hardened_env(),
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL if stdin_data is None else subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         **_popen_kwargs(),
     )
     job = _make_job(proc)
+    if stdin_data is not None:
+        # Own thread: git may start answering before it has read everything.
+        threading.Thread(target=_feed, args=(proc.stdin, stdin_data), daemon=True).start()
     state = {"last_output": started}
     out_chunks: List[bytes] = []
     err_chunks: List[bytes] = []

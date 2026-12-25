@@ -83,21 +83,6 @@ class TestGitReliability(unittest.TestCase):
             self.assertEqual(blocked.outcome, "uncertain")
             self.assertIn("Not retrying", blocked.message)
 
-    def test_demo_cannot_push_to_github(self):
-        script = (
-            "from commitmaster import product, git_safety\n"
-            "product.activate('demo')\n"
-            "blocked = git_safety._demo_blocks_remote('https://github.com/example/repo.git')\n"
-            "local = git_safety._demo_blocks_remote('/tmp/local.git')\n"
-            "assert blocked and local is None\n"
-            "print('blocked')\n"
-        )
-        env = os.environ.copy()
-        env["PYTHONPATH"] = os.path.dirname(os.path.dirname(__file__))
-        result = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("blocked", result.stdout)
-
     def test_token_is_not_placed_on_the_command_builder(self):
         engine_target = os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(__file__)), "commitmaster", "commit_engine.py"))
         with open(engine_target, "r", encoding="utf-8") as f:
@@ -109,6 +94,76 @@ class TestGitReliability(unittest.TestCase):
             from commitmaster import commit_engine
             with self.assertRaises(GitError):
                 commit_engine.git(repo, "commit", "--no-verify", "-m", "bypass")
+
+    def test_non_ascii_filename_commits_cleanly(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = os.path.join(directory, "repo")
+            _init(repo)
+            from commitmaster import commit_engine
+            open(os.path.join(repo, "init.txt"), "w", encoding="utf-8").write("init\n")
+            git_safety.commit_authorized(repo, ["init.txt"], "init", confirmed=True)
+            fname = "café_notes.txt"
+            open(os.path.join(repo, fname), "w", encoding="utf-8").write("notes\n")
+            summary = git_safety.commit_authorized(repo, [fname], "add café notes", confirmed=True)
+            self.assertIn("café", summary)
+            open(os.path.join(repo, fname), "w", encoding="utf-8").write("updated notes\n")
+            res = commit_engine.stage_and_commit_individual(
+                repo, [(fname, "update café notes")], confirmed=True
+            )
+            self.assertEqual(len(res), 1)
+            commit_engine.invalidate_changes_cache(repo)
+            self.assertFalse(commit_engine.uncommitted_changes(repo))
+
+    def test_push_custom_remote_non_github_fallback_and_missing_remote(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = os.path.join(directory, "ledger.json")
+            os.environ["COMMITMASTER_PUSH_LEDGER"] = ledger
+            from commitmaster import commit_engine
+            repo = os.path.join(directory, "repo")
+            _init(repo)
+            _git(repo, "branch", "-M", "main")
+            open(os.path.join(repo, "a.txt"), "w", encoding="utf-8").write("a\n")
+            git_safety.commit_authorized(repo, ["a.txt"], "init", confirmed=True)
+
+            # No remote configured -> explicit friendly failure
+            no_rem = commit_engine.push(repo, confirmed=True)
+            self.assertEqual(no_rem.outcome, "failed")
+            self.assertIn("No git remote", no_rem.message)
+
+            # Non-GitHub bare remote under non-origin remote name + GitHub PAT account
+            bare = os.path.join(directory, "upstream.git")
+            subprocess.run(["git", "init", "--bare", bare], check=True, capture_output=True)
+            _git(repo, "remote", "add", "upstream", bare)
+            fake_acc = {
+                "github_username": "octocat",
+                "github_token": "ghp_should_not_block_local_push",
+                "account_name": "Work",
+            }
+            res = commit_engine.push_repo_with_account(repo, fake_acc, confirmed=True)
+            self.assertEqual(res.outcome, "success", res.message)
+
+    def test_display_branch_and_ensure_author_identity(self):
+        from unittest import mock
+        from commitmaster import commit_engine
+        with tempfile.TemporaryDirectory() as directory:
+            repo = os.path.join(directory, "unborn")
+            os.makedirs(repo, exist_ok=True)
+            subprocess.run(["git", "init", "-b", "main", repo], check=True, capture_output=True)
+            self.assertEqual(commit_engine.current_branch(repo), "unknown")
+            self.assertEqual(commit_engine.display_branch(repo), "main")
+
+            empty_global = os.path.join(directory, "empty_gitconfig")
+            open(empty_global, "w", encoding="utf-8").close()
+            with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": empty_global, "GIT_CONFIG_NOSYSTEM": "1"}):
+                commit_engine.ensure_author_identity(
+                    repo,
+                    account=None,
+                    user={"username": "saumya", "display_name": "Saumya Patel", "email": "saumya@example.com"},
+                )
+            open(os.path.join(repo, "first.txt"), "w", encoding="utf-8").write("hello\n")
+            summary = git_safety.commit_authorized(repo, ["first.txt"], "initial commit", confirmed=True)
+            self.assertIn("initial commit", summary)
+            self.assertEqual(commit_engine.current_branch(repo), "main")
 
 
 if __name__ == "__main__":

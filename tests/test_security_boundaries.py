@@ -61,24 +61,19 @@ class TestSecurityBoundaries(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("ok", result.stdout)
 
-    def test_02_user_entry_does_not_launch_admin(self):
+    def test_02_app_start_does_not_open_admin(self):
         with tempfile.TemporaryDirectory() as directory:
             result = _python(textwrap.dedent("""
                 import os
                 os.environ["COMMITMASTER_DATA_DIR"] = os.environ["DATA"]
-                from commitmaster import product
-                product.activate("user")
+                os.environ["ADMIN_USERNAME"] = "env-admin"
+                os.environ["ADMIN_EMAIL"] = "env-admin@example.com"
+                os.environ["ADMIN_PASSWORD"] = "Env-Admin-Pass-1"
+                from commitmaster import database as db
                 import app
-                assert product.current() == "user"
-                try:
-                    import admin_app
-                except RuntimeError as exc:
-                    print(type(exc).__name__)
-                else:
-                    raise SystemExit("admin entry imported inside the user product")
-                source = open("app.py", encoding="utf-8").read()
-                assert "admin_app" not in source
-                assert "_open_admin_window" not in source
+                db.init_db()
+                # Environment variables do not create an administrator.
+                assert db.get_conn().execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
                 print("blocked")
             """), {"DATA": directory})
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -90,8 +85,10 @@ class TestSecurityBoundaries(unittest.TestCase):
             built = stage_all(directory)
             user_root = built["user"]
             forbidden_names = {
-                "admin_app.py", "admin_portal.py", "demo_app.py", "server.py",
+                "admin_app.py", "admin_terminal.py", "demo_app.py", "server.py",
                 "Launch_Admin_App.bat", "Launch_Admin_App.vbs",
+                ".session_token", ".admin_session", ".admin_initial_secret",
+                ".commitmaster_accounts.json", "commitmaster.db", "config.json",
             }
             found = []
             secret_hits = []
@@ -117,9 +114,6 @@ class TestSecurityBoundaries(unittest.TestCase):
             result = _python(textwrap.dedent("""
                 import os
                 os.environ["COMMITMASTER_DATA_DIR"] = os.environ["DATA"]
-                os.environ["COMMITMASTER_LOCAL_ADMIN_DB"] = "0"
-                from commitmaster import product
-                product.activate("user")
                 from commitmaster import database as db
                 db.init_db()
                 alice = db.create_user("alice", "alice@example.com", "Alice", "secret-alice")
@@ -307,24 +301,6 @@ class TestSecurityBoundaries(unittest.TestCase):
             """), {"DB": os.path.join(directory, "prod.db"), "TOTP": "JBSWY3DPEHPK3PXP", "CODE": code})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("rejected", result.stdout)
-
-    def test_handoff_cannot_carry_admin_scope(self):
-        from commitmaster.user_mode import HandoffError, consume_handoff, write_handoff
-        with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaises(HandoffError):
-                write_handoff({"mode": "workspace", "token": "t", "scope": "admin", "user": {"role": "admin"}}, directory)
-            path = write_handoff({
-                "mode": "impersonation",
-                "token": "user-token",
-                "read_only": True,
-                "user": {"id": 3, "username": "ada", "role": "admin", "github_token": "secret", "password": "nope"},
-            }, directory)
-            payload = consume_handoff(["--admin", "--handoff", path])
-            self.assertFalse(os.path.exists(path))
-            self.assertEqual(payload["user"]["role"], "user")
-            self.assertNotIn("github_token", payload["user"])
-            self.assertNotIn("password", payload["user"])
-
 
 if __name__ == "__main__":
     unittest.main()
